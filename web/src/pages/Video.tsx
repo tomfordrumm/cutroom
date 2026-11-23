@@ -33,6 +33,14 @@ const STAGE_TONE: Record<string, string> = {
   accepted: "text-emerald-600 dark:text-emerald-400",
 }
 
+/** iPhone Safari has no element fullscreen; its video player has its own. */
+function enterFullscreen(video: HTMLVideoElement | null) {
+  if (!video) return
+  const ios = video as HTMLVideoElement & { webkitEnterFullscreen?: () => void }
+  if (video.requestFullscreen) video.requestFullscreen().catch(() => ios.webkitEnterFullscreen?.())
+  else ios.webkitEnterFullscreen?.()
+}
+
 function typingTarget(target: EventTarget | null) {
   const el = target as HTMLElement | null
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable || !!el.closest(".xterm"))
@@ -288,9 +296,11 @@ export default function VideoPage() {
   const deleteComment = (m: Message) =>
     api(`/api/videos/${id}/messages/${m.id}`, { method: "DELETE" }).then(refresh).catch((e: Error) => toast.error(e.message))
   const duration = timeline.data?.duration ?? videoRef.current?.duration ?? 0
+  const hasFinal = !!version?.files.includes("final.mp4")
+  const previewP = version?.previewSize ? ` ${Math.min(version.previewSize.width, version.previewSize.height)}p` : ""
 
   return (
-    <div className="grid gap-5">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-1">
           <Link to="/" className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Ролики</Link>
@@ -318,8 +328,9 @@ export default function VideoPage() {
         </div>
       </div>
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="grid min-w-0 gap-4">
+      {/* On a phone the two columns become one list, the chat right under the player */}
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="grid min-w-0 gap-4 max-lg:contents">
           {data.versions.length > 0 && (
             <Tabs value={String(versionNumber)} onValueChange={(v) => { const n = Number(v); setSelected(n); setFollowLatest(n === latest) }}>
               <TabsList>
@@ -353,11 +364,11 @@ export default function VideoPage() {
                   }}
                 />
               </div>
-              <CardContent className="grid gap-3 p-3">
-                {/* fixed widths: the row must not shift while the time and words change */}
-                <div className="flex items-center gap-2">
+              <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3">
+                {/* fixed widths: the row must not shift while the time and words change; it fits a 375 px phone */}
+                <div className="flex items-center gap-1 sm:gap-2">
                   <Button size="icon" variant="ghost" className="shrink-0" onClick={togglePlay} aria-label={playing ? "Пауза" : "Играть"}>{playing ? <Pause /> : <Play />}</Button>
-                  <span className="w-[6.75rem] shrink-0 text-sm tabular-nums text-muted-foreground">{fmtTime(currentTime, true)} / {fmtTime(duration)}</span>
+                  <span className="w-[5.75rem] shrink-0 text-xs tabular-nums text-muted-foreground sm:w-[6.75rem] sm:text-sm">{fmtTime(currentTime, true)} / {fmtTime(duration)}</span>
                   <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                     {pendingPins ? `${pendingPins} правок ждут перемонтажа` : ""}
                   </span>
@@ -366,7 +377,7 @@ export default function VideoPage() {
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <PopoverAnchor asChild>
-                            <Button size="sm" className="shrink-0" onClick={openComment}><MessageSquarePlus /> {selection ? "К отрезку" : "Комментарий"}</Button>
+                            <Button size="sm" className="shrink-0" onClick={openComment}><MessageSquarePlus /> {selection ? "К отрезку" : <><span className="sm:hidden">Правка</span><span className="max-sm:hidden">Комментарий</span></>}</Button>
                           </PopoverAnchor>
                         </TooltipTrigger>
                         <TooltipContent className="max-w-64">
@@ -391,7 +402,7 @@ export default function VideoPage() {
                     </Popover>
                   )}
                   <Button size="icon" variant="ghost" className="shrink-0" onClick={() => setMuted((m) => !m)} aria-label="Звук">{muted ? <VolumeX /> : <Volume2 />}</Button>
-                  <Button size="icon" variant="ghost" className="shrink-0" onClick={() => videoRef.current?.requestFullscreen()} aria-label="Во весь экран"><Maximize /></Button>
+                  <Button size="icon" variant="ghost" className="shrink-0" onClick={() => enterFullscreen(videoRef.current)} aria-label="Во весь экран"><Maximize /></Button>
                 </div>
                 {timeline.data && <SpokenLine timeline={timeline.data} currentTime={currentTime} />}
                 {timeline.data && (
@@ -405,6 +416,13 @@ export default function VideoPage() {
                     onSeek={seek}
                     onDelete={deleteComment}
                   />
+                )}
+                {/* a phone has no Shift or I/O keys: the playhead marks the edges */}
+                {version && timeline.data && (
+                  <div className="hidden gap-2 pointer-coarse:flex">
+                    <Button size="sm" variant="outline" className="flex-1" onClick={() => markEdge("start")}>Начало отрезка</Button>
+                    <Button size="sm" variant="outline" className="flex-1" onClick={() => markEdge("end")}>Конец отрезка</Button>
+                  </div>
                 )}
                 {selection && (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -427,18 +445,26 @@ export default function VideoPage() {
                 {fmtTime(version.durationSeconds)} · вырезано {fmtTime(version.removedSeconds)} · {state?.agentLabels[version.agent ?? "none"] ?? version.agent}{version.model ? ` · ${version.model}` : ""}
                 {version.usage && version.usage.runs > 0 && <UsageNote usage={version.usage} label="Версия" />}
               </span>
-              {version.files.includes("final.mp4") && <Button size="sm" asChild><a href={`${base}/final.mp4?download`}><Download /> Финал</a></Button>}
-              <Button size="sm" variant="outline" asChild><a href={`${base}/preview.mp4?download`}><FileVideo /> Превью</a></Button>
+              {hasFinal && <Button size="sm" asChild><a href={`${base}/final.mp4?download`}><Download /> Финал</a></Button>}
+              <Button size="sm" variant="outline" asChild><a href={`${base}/preview.mp4?download`}><FileVideo /> Превью{previewP}</a></Button>
               {version.files.includes("cut.mp4") && (timeline.data?.overlays.length ?? 0) > 0 && (
-                <Button size="sm" variant="outline" asChild><a href={`${base}/cut.mp4?download`}><FileVideo /> Без графики</a></Button>
+                <Button size="sm" variant="outline" asChild><a href={`${base}/cut.mp4?download`}><FileVideo /> Без графики{previewP}</a></Button>
               )}
               <Button size="sm" variant="ghost" asChild><a href={`${base}/edit.json`} target="_blank" rel="noopener"><FileJson /> edit.json</a></Button>
               {version.agent && version.agent !== "none" && <Button size="sm" variant="ghost" onClick={() => setLogOpen(true)}><ScrollText /> Лог агента</Button>}
               <LogDialog videoId={id} version={version.number} open={logOpen} onOpenChange={setLogOpen} />
+              {!hasFinal && (
+                <p className="w-full text-xs text-muted-foreground">
+                  Превью сжато для проверки.{" "}
+                  {data.stage === "accepted"
+                    ? running ? "Финал в полном разрешении рендерится, кнопка «Финал» появится здесь." : "Финал этой версии не собран: собирается только принятая версия."
+                    : `Файл в полном разрешении появится после «Принять ${vname(version.number)}».`}
+                </p>
+              )}
             </div>
           )}
 
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 max-lg:order-2 md:grid-cols-2">
             <Card>
               <CardHeader><CardTitle className="text-sm">Исходник</CardTitle></CardHeader>
               <CardContent className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -459,7 +485,7 @@ export default function VideoPage() {
               </CardContent>
             </Card>
           </div>
-          <Card>
+          <Card className="max-lg:order-2">
             <CardHeader><CardTitle className="text-sm">Материалы</CardTitle></CardHeader>
             <CardContent>
               <VideoAssets video={data} />
@@ -467,7 +493,7 @@ export default function VideoPage() {
           </Card>
         </div>
 
-        <div className="lg:sticky lg:top-20 lg:h-[calc(100svh-6.5rem)]">
+        <div className="max-lg:order-1 max-lg:h-[75svh] lg:sticky lg:top-20 lg:h-[calc(100svh-6.5rem)]">
           <VideoChat video={data} onJump={jump} onSent={refresh} />
         </div>
       </div>

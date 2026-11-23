@@ -16,29 +16,29 @@ export function useAppState() {
 
 function AgentBadge({ state }: { state: AppState }) {
   const { agent } = state
-  if (agent === "none") return <Badge variant="secondary">Без агента</Badge>
+  if (agent === "none") return <Badge variant="secondary" className="max-sm:hidden">Без агента</Badge>
   const ok = state.agentStatus[agent]
   return (
-    <Badge variant="outline" className={cn("gap-1.5", ok ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400")}>
+    <Badge variant="outline" title={`${state.agentLabels[agent]} · ${ok ? "подключён" : "нужен вход"}`} className={cn("gap-1.5 max-sm:px-1.5", ok ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400")}>
       <span className={cn("size-1.5 rounded-full", ok ? "bg-emerald-500" : "bg-amber-500")} />
-      {state.agentLabels[agent]} · {ok ? "подключён" : "нужен вход"}
+      <span className="max-sm:hidden">{state.agentLabels[agent]} · {ok ? "подключён" : "нужен вход"}</span>
     </Badge>
   )
 }
 
 function TopBar({ state }: { state?: AppState }) {
   const link = ({ isActive }: { isActive: boolean }) =>
-    cn("rounded-md px-3 py-1.5 text-sm transition-colors", isActive ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground")
+    cn("rounded-md px-2 py-1.5 text-sm sm:px-3 transition-colors", isActive ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground")
   return (
     <header className="sticky top-0 z-30 border-b bg-background/80 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-[1600px] items-center gap-6 px-4 md:px-6">
+      <div className="mx-auto flex h-14 max-w-[1600px] items-center gap-3 px-4 sm:gap-6 md:px-6">
         <NavLink to="/" className="flex items-center gap-2 font-semibold">
           <span className="grid size-7 place-items-center rounded-lg bg-primary text-primary-foreground">
             <Scissors className="size-4" />
           </span>
           Cutroom
         </NavLink>
-        <nav className="flex flex-1 gap-1">
+        <nav className="flex min-w-0 flex-1 gap-1">
           <NavLink to="/" end className={link}>Ролики</NavLink>
           <NavLink to="/settings" className={link}>Настройки</NavLink>
         </nav>

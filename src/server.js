@@ -154,6 +154,8 @@ async function versionsOf(videoId) {
       agent: build?.agent ?? null,
       model: build?.agentRun?.usedModel ?? build?.agentRun?.model ?? null,
       buildSeconds: build?.seconds ?? null,
+      // preview.mp4 and cut.mp4 are drawn at this size; final.mp4 is the full one
+      previewSize: build?.preview?.width ? { width: build.preview.width, height: build.preview.height } : null,
       files: outputs.filter((file) => !file.startsWith(".")),
       usage: usage.versions[Number(name.slice(1))] ?? null,
     });

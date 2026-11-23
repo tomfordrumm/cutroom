@@ -71,6 +71,8 @@ export type Version = {
   agent: AgentId | null
   model: string | null
   buildSeconds: number | null
+  /** Frame size of preview.mp4 and cut.mp4; final.mp4 is rendered in full. */
+  previewSize: { width: number; height: number } | null
   files: string[]
   usage: Usage | null
 }

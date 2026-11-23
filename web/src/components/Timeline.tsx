@@ -134,7 +134,8 @@ export function Timeline({ videoId, timeline, currentTime, comments, selection, 
       )}
       <div
         ref={ref}
-        className="relative h-20 cursor-pointer overflow-hidden rounded-lg border bg-muted/50"
+        // pan-y: a finger dragged sideways scrubs instead of being taken for a page scroll
+        className="relative h-20 cursor-pointer touch-pan-y overflow-hidden rounded-lg border bg-muted/50"
         onPointerDown={(e) => {
           dragging.current = true
           e.currentTarget.setPointerCapture(e.pointerId)
@@ -164,6 +165,13 @@ export function Timeline({ videoId, timeline, currentTime, comments, selection, 
           }
           anchor.current = null
           dragging.current = false
+          // a finger has no hover: do not leave the time label where it lifted
+          if (e.pointerType !== "mouse") setHover(null)
+        }}
+        onPointerCancel={() => {
+          anchor.current = null
+          dragging.current = false
+          setHover(null)
         }}
         onPointerLeave={() => setHover(null)}
       >
