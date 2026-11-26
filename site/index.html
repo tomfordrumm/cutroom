@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Cutroom · монтажная на вашем сервере</title>
+  <meta name="description" content="Вы загружаете запись, агент вырезает паузы и дубли, ставит субтитры, графику и музыку. Вы пишете правки в чат и получаете готовый вертикальный ролик.">
+  <meta name="theme-color" content="#0A0A0B">
+  <meta property="og:title" content="Cutroom · монтажная на вашем сервере">
+  <meta property="og:description" content="Монтирует агент по вашей подписке на Claude Code или Codex. Вы пишете правки и получаете готовый ролик.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/unbounded-cyrillic-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/manrope-cyrillic-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
+      <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+      <symbol id="i-wand" viewBox="0 0 24 24"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+      <symbol id="i-msg-plus" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></symbol>
+      <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
+      <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="i-file-video" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 11 5 3-5 3v-6Z"/></symbol>
+      <symbol id="i-file-json" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1"/><path d="M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1"/></symbol>
+      <symbol id="i-scroll" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="m8 13 4-7 4 7"/><path d="M9.1 11h5.7"/></symbol>
+      <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+      <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+      <symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- Scroll progress as an editing timeline -->
+  <div class="scrub" aria-hidden="true">
+    <div class="scrub__fill"></div>
+    <div class="scrub__tc"><span class="rec"></span><span id="tc">00:00:00:00</span></div>
+  </div>
+
+  <header class="nav">
+    <a class="logo" href="#top" aria-label="Cutroom, наверх">
+      <span class="logo__mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg></span>
+      Cutroom
+    </a>
+    <nav class="nav__links" aria-label="Разделы">
+      <a href="#how">Как работает</a>
+      <a href="#features">Возможности</a>
+      <a href="#server">Сервер</a>
+      <a href="#faq">Вопросы</a>
+    </nav>
+    <a class="btn btn--small magnetic" href="#install"><span>Установить</span></a>
+  </header>
+
+  <main id="top">
+    <!-- ============ HERO ============ -->
+    <section class="hero">
+      <div class="hero__ruler" aria-hidden="true"><div class="hero__ruler-track"></div></div>
+
+      <div class="hero__copy">
+        <div>
+          <p class="eyebrow reveal-load" style="--d:0"><span class="dot"></span> Ранняя версия 0.2 · self-hosted</p>
+          <h1 class="hero__title">
+            <span class="line"><span style="--d:1">Монтажная</span></span>
+            <span class="line"><span style="--d:2">на <em class="cut-word">вашем</em> сервере</span></span>
+          </h1>
+        </div>
+        <div class="hero__side">
+          <p class="hero__lead reveal-load" style="--d:4">
+            Вы загружаете запись с телефона. Агент вырезает паузы и дубли, ставит субтитры, графику и музыку.
+            Вы смотрите версию и пишете правки в чат. Когда всё устраивает, Cutroom рендерит вертикальный ролик в полном разрешении.
+          </p>
+          <div class="hero__cta reveal-load" style="--d:5">
+            <a class="btn magnetic" href="#install"><span>Поставить на сервер</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <a class="btn btn--ghost" href="#how"><span>Как это работает</span></a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Video page of the app, rebuilt from web/src/pages/Video.tsx -->
+      <figure class="appwin reveal-load" style="--d:6" aria-label="Страница ролика в Cutroom: версии, плеер, таймлайн и чат с монтажёром">
+        <div class="glow" aria-hidden="true"></div>
+        <div class="appwin__chrome" aria-hidden="true"><i></i><i></i><i></i><span>cut.example.com/#/video/12</span></div>
+        <div class="ui ui-page" aria-hidden="true">
+          <header class="ui-top">
+            <span class="ui-logo"><span class="ui-logo__mark"><svg><use href="#i-scissors"/></svg></span>Cutroom</span>
+            <nav class="ui-nav"><span class="is-on">Ролики</span><span>Настройки</span></nav>
+            <span class="ui-badge ui-badge--outline ui-ok"><i class="ui-dot"></i><span class="ui-hide-sm">Claude Code · подключён</span></span>
+          </header>
+          <div class="ui-main">
+            <div class="ui-head">
+              <div class="ui-head__l">
+                <span class="ui-back"><svg><use href="#i-arrow-left"/></svg> Ролики</span>
+                <div class="ui-title">
+                  <h2>Как я монтирую без монтажёра</h2>
+                  <span class="ui-badge ui-badge--outline ui-sky">На проверке</span>
+                  <span class="ui-muted ui-hide-sm"><u>$2,41 · 1,2 млн токенов</u></span>
+                </div>
+              </div>
+              <div class="ui-actions">
+                <span class="ui-btn ui-btn--outline"><svg><use href="#i-wand"/></svg> Перемонтировать</span>
+                <span class="ui-btn"><svg><use href="#i-check"/></svg> Принять v002</span>
+              </div>
+            </div>
+
+            <div class="ui-grid">
+              <div class="ui-left">
+                <div class="ui-tabs"><span>v001</span><span class="is-on">v002</span></div>
+                <div class="ui-card ui-player">
+                  <div class="ui-video">
+                    <div class="reel" id="reel">
+                      <div class="reel__bg"><div class="person"><span class="person__head"></span><span class="person__body"></span></div></div>
+                      <img class="sticker sticker--a" src="assets/ill/movie-camera.png" alt="" width="256" height="256">
+                      <img class="sticker sticker--b" src="assets/ill/sparkles.png" alt="" width="256" height="256">
+                      <div class="stat-card"><b>−3:14</b><span>паузы и дубли</span></div>
+                      <div class="lower"><b>Ваше имя</b><span>канал про нейросети</span></div>
+                      <p class="captions" id="captions"></p>
+                    </div>
+                  </div>
+                  <div class="ui-controls">
+                    <div class="ui-ctl">
+                      <span class="ui-icon"><svg><use href="#i-pause"/></svg></span>
+                      <span class="ui-time" id="uiTime">0:00.0 / 0:58</span>
+                      <span class="ui-spoken" id="uiSpoken"></span>
+                      <span class="ui-btn ui-btn--sm"><svg><use href="#i-msg-plus"/></svg> Комментарий</span>
+                      <span class="ui-icon ui-hide-sm"><svg><use href="#i-volume"/></svg></span>
+                      <span class="ui-icon ui-hide-sm"><svg><use href="#i-maximize"/></svg></span>
+                    </div>
+                    <div class="ui-tl">
+                      <div class="ui-tl__ov" id="uiOverlays"></div>
+                      <div class="ui-tl__track" id="uiTrack">
+                        <div class="ui-tl__ph" id="uiPh"><i></i></div>
+                      </div>
+                      <div class="ui-tl__ticks" id="uiTicks"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ui-vrow">
+                  <span class="ui-muted">0:58 · вырезано 3:14 · Claude Code · opus · <u>$1,12 · 640 тыс. токенов</u></span>
+                  <span class="ui-btn ui-btn--sm ui-btn--outline"><svg><use href="#i-file-video"/></svg> Превью</span>
+                  <span class="ui-btn ui-btn--sm ui-btn--ghost ui-hide-sm"><svg><use href="#i-file-json"/></svg> edit.json</span>
+                  <span class="ui-btn ui-btn--sm ui-btn--ghost ui-hide-sm"><svg><use href="#i-scroll"/></svg> Лог агента</span>
+                </div>
+              </div>
+
+              <div class="ui-chat">
+                <div class="ui-chat__head">Монтажёр</div>
+                <div class="ui-chat__body">
+                  <div class="ui-msg">
+                    <div class="ui-msg__meta">Монтажёр <span>· v001</span> <span>· 26 нояб., 13:52</span></div>
+                    <div class="ui-bubble ui-bubble--agent">Собрал <b>v001</b>: 0:58 из 4:12. Вырезал 31 паузу и 6 повторных дублей, в начале поставил плашку с темой.</div>
+                  </div>
+                  <div class="ui-msg ui-msg--me">
+                    <div class="ui-msg__meta">Вы <span>· v001</span> <span>· 26 нояб., 14:05</span></div>
+                    <div class="ui-bubble ui-bubble--me"><span class="ui-chip ui-chip--inv"><svg><use href="#i-pin"/></svg>v001 · 0:15.2</span><div>убери кашель</div></div>
+                  </div>
+                  <div class="ui-msg ui-msg--me">
+                    <div class="ui-msg__meta">Вы <span>· v001</span> <span>· 26 нояб., 14:06</span></div>
+                    <div class="ui-bubble ui-bubble--me"><span class="ui-chip ui-chip--inv"><svg><use href="#i-pin"/></svg>v001 · 0:10.0–0:20.0</span><div>покажи скриншот</div><span class="ui-file"><svg><use href="#i-paperclip"/></svg>screen.png</span></div>
+                  </div>
+                  <div class="ui-msg">
+                    <div class="ui-msg__meta">Монтажёр <span>· v002</span> <span>· 26 нояб., 14:11</span></div>
+                    <div class="ui-bubble ui-bubble--agent"><b>v002.</b> Убрал кашель на 0:15. Скриншот поставил в окно приложения над субтитрами.</div>
+                  </div>
+                  <div class="ui-proposal" data-proposal>
+                    <div class="ui-proposal__kind"><svg><use href="#i-book"/></svg>Словарь распознавания · для всех роликов <span>· v002</span></div>
+                    <div class="ui-proposal__what">«не рассеть» → «нейросеть»</div>
+                    <div class="ui-proposal__why">Whisper пишет слово раздельно, а в записи оно звучит четыре раза.</div>
+                    <div class="ui-proposal__ask"><span>Добавить в словарь?</span><span class="ui-btn ui-btn--sm ui-btn--outline">Нет</span><span class="ui-btn ui-btn--sm" data-yes>Да</span></div>
+                    <div class="ui-proposal__done"><svg><use href="#i-check"/></svg>В словаре. Сработает со следующей версии. <u>Словарь</u></div>
+                  </div>
+                </div>
+                <div class="ui-chat__input">
+                  <div class="ui-prompt">
+                    <span class="ui-prompt__ph">Общая правка к версии или пожелание…</span>
+                    <div class="ui-prompt__row"><span class="ui-muted ui-xs">1 в следующую версию</span><span class="ui-send"><svg><use href="#i-arrow-up"/></svg></span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption class="appwin__cap">Страница ролика в Cutroom. Интерфейс повторяет приложение, данные выдуманы.</figcaption>
+      </figure>
+    </section>
+
+    <!-- ============ MARQUEE ============ -->
+    <div class="marquee" aria-hidden="true">
+      <div class="marquee__row">
+        <span>паузы</span><i>✂</i><span>дубли</span><i>✂</i><span>субтитры по словам</span><i>✂</i><span>моушен-графика</span><i>✂</i><span>музыка и эффекты</span><i>✂</i><span>правки по таймкоду</span><i>✂</i><span>ревью в Telegram</span><i>✂</i><span>−14 LUFS</span><i>✂</i>
+        <span>паузы</span><i>✂</i><span>дубли</span><i>✂</i><span>субтитры по словам</span><i>✂</i><span>моушен-графика</span><i>✂</i><span>музыка и эффекты</span><i>✂</i><span>правки по таймкоду</span><i>✂</i><span>ревью в Telegram</span><i>✂</i><span>−14 LUFS</span><i>✂</i>
+      </div>
+    </div>
+
+    <!-- ============ WHAT IT IS ============ -->
+    <section class="manifest">
+      <p class="manifest__text split-words">
+        Вы отдаёте Cutroom запись и пишете <mark>правки словами</mark>.
+        Он монтирует на вашем сервере через вашу подписку на Claude Code или Codex
+        и отдаёт <mark>готовый mp4</mark>. Проект для Premiere или DaVinci он не выгружает, только финальный файл.
+      </p>
+    </section>
+
+    <!-- ============ HOW ============ -->
+    <section class="how" id="how">
+      <div class="section-head">
+        <p class="eyebrow"><span class="dot"></span> Как с этим работать</p>
+        <h2 class="h2 reveal">Четыре шага от&nbsp;записи до&nbsp;финала</h2>
+      </div>
+
+      <div class="how__grid">
+        <div class="how__aside" aria-hidden="true">
+          <div class="how__num"><span id="stepNum">01</span><small>/04</small></div>
+          <div class="how__bar"><i id="stepBar"></i></div>
+        </div>
+
+        <ol class="steps">
+          <li class="step" data-step="01">
+            <div class="step__text">
+              <h3>Загрузите запись</h3>
+              <p>Нажмите «Новый ролик» и загрузите файл с телефона или камеры. К ролику можно добавить скриншоты, видеовставки и звук. В брифе напишите, что важно. Бриф можно оставить пустым.</p>
+            </div>
+            <div class="step__ui step__ui--light">
+              <div class="ui ui-dialog" id="uiDialog">
+                <div class="ui-dialog__title">Новый ролик</div>
+                <div class="ui-dialog__desc">Запись, бриф и материалы — ролик откроется готовым к монтажу.</div>
+                <div class="ui-drop"><svg><use href="#i-file-video"/></svg><b>IMG_4021.MOV</b><span>1432 МБ · нажмите, чтобы заменить</span></div>
+                <div class="ui-field"><span class="ui-label">Название</span><div class="ui-input">Как я монтирую без монтажёра</div></div>
+                <div class="ui-field"><span class="ui-label">Бриф</span><div class="ui-input ui-input--area">Бодро, без длинных пауз. Когда говорю про интерфейс, покажи screen.png.</div></div>
+                <label class="ui-check"><span class="ui-box"><svg><use href="#i-check"/></svg></span>Сразу отправить в монтаж</label>
+                <div class="ui-busy"><span class="ui-muted" id="uiBusy">Загружаю запись · 0%</span><div class="ui-progress"><i id="uiBusyBar"></i></div></div>
+                <div class="ui-dialog__foot"><span class="ui-btn ui-btn--ghost">Отмена</span><span class="ui-btn">Создать и смонтировать</span></div>
+              </div>
+            </div>
+          </li>
+
+          <li class="step" data-step="02">
+            <div class="step__text">
+              <h3>Агент монтирует</h3>
+              <p>Whisper расшифровывает речь, ядро находит паузы, повторные дубли и лицо в кадре. Потом агент по вашей подписке, Claude Code или Codex CLI, пишет раскадровку и графику. Перед сдачей версии он проверяет, что графика не закрывает лицо и субтитры.</p>
+            </div>
+            <div class="step__ui step__ui--light">
+              <div class="ui ui-board" id="uiBoard">
+                <section class="ui-col" data-col="editing"><h5>В монтаже <span>1</span></h5><div class="ui-col__list">
+                  <div class="ui-vcard" id="uiVcard">
+                    <div class="ui-vcard__title">Как я монтирую без монтажёра</div>
+                    <p class="ui-vcard__brief">Бодро, без длинных пауз. Когда говорю про интерфейс, покажи screen.png.</p>
+                    <div class="ui-vcard__meta"><span class="ui-badge ui-badge--sec ui-when-done">v001</span><span class="ui-when-done">$1,12</span><span class="ui-ml">26 нояб., 13:41</span></div>
+                    <div class="ui-job"><div class="ui-job__line"><svg class="ui-spin"><use href="#i-loader"/></svg><span id="uiJobStep">В очереди</span></div><div class="ui-progress"><i id="uiJobBar"></i></div></div>
+                  </div>
+                </div></section>
+                <section class="ui-col" data-col="review"><h5>На проверке <span>0</span></h5><div class="ui-col__list"><p class="ui-empty">Пусто</p></div></section>
+              </div>
+            </div>
+          </li>
+
+          <li class="step" data-step="03">
+            <div class="step__text">
+              <h3>Напишите правки</h3>
+              <p>Посмотрите версию и напишите правку в чат ролика. Клавиша <span class="kbd">C</span> привязывает правку к секунде, клавиши <span class="kbd">I</span> и <span class="kbd">O</span> к отрезку. К правке можно приложить файл. После «Перемонтировать» агент соберёт новую версию, а старая останется.</p>
+            </div>
+            <div class="step__ui step__ui--light">
+              <div class="ui ui-comment" id="uiComment">
+                <div class="ui-ctl">
+                  <span class="ui-icon"><svg><use href="#i-play"/></svg></span>
+                  <span class="ui-time">0:15.2 / 0:58</span>
+                  <span class="ui-spoken">а потом <b>кхм</b> я открываю</span>
+                  <span class="ui-btn ui-btn--sm"><svg><use href="#i-msg-plus"/></svg> Комментарий</span>
+                </div>
+                <div class="ui-tl__track ui-tl__track--mini" id="uiMiniTrack"><div class="ui-tl__ph" style="left:26.2%"><i></i></div><span class="ui-marker ui-marker--pending" style="left:26.2%"><svg><use href="#i-msg"/></svg></span></div>
+                <div class="ui-pop">
+                  <div class="ui-muted ui-xs">Правка к <b class="ui-fg">0:15.2</b> · v001</div>
+                  <div class="ui-input ui-input--area ui-typing"><span id="uiTyped"></span><i class="ui-caret"></i></div>
+                  <div class="ui-pop__foot"><span class="ui-btn ui-btn--sm ui-btn--ghost ui-dim"><svg><use href="#i-paperclip"/></svg> Файл</span><span class="ui-ml"></span><span class="ui-btn ui-btn--sm ui-btn--ghost">Отмена</span><span class="ui-btn ui-btn--sm" id="uiAdd">Добавить</span></div>
+                </div>
+                <div class="ui-toast"><svg><use href="#i-circle-check"/></svg>Правка добавлена на таймлайн</div>
+              </div>
+            </div>
+          </li>
+
+          <li class="step" data-step="04">
+            <div class="step__text">
+              <h3>Примите версию</h3>
+              <p>После «Принять» worker рендерит ролик в полном разрешении. Бот в Telegram пишет, когда версия ждёт ревью и когда готов финальный файл. На видео в Telegram можно ответить правкой.</p>
+            </div>
+            <div class="step__ui step__ui--light ui-final2">
+              <div class="ui ui-accepted">
+                <div class="ui-title"><h2>Как я монтирую без монтажёра</h2><span class="ui-badge ui-badge--outline ui-ok">Принято</span></div>
+                <div class="ui-row"><div class="ui-tabs"><span>v001</span><span class="is-on">v002 <svg class="ui-ok"><use href="#i-check"/></svg></span></div><span class="ui-ml"></span><span class="ui-btn ui-btn--outline ui-btn--sm"><svg><use href="#i-rotate"/></svg> Вернуть на доработку</span></div>
+                <div class="ui-vrow"><span class="ui-muted">0:58 · вырезано 3:14 · Claude Code · opus</span><span class="ui-btn ui-btn--sm"><svg><use href="#i-download"/></svg> Финал</span><span class="ui-btn ui-btn--sm ui-btn--outline"><svg><use href="#i-file-video"/></svg> Превью</span></div>
+              </div>
+              <div class="tg">
+                <div class="tg__head"><span class="tg__ava">✂</span> Cutroom</div>
+                <p>Финальный файл <b>«Как я монтирую без монтажёра»</b> (v002) готов, можно скачать.</p>
+                <span class="tg__btn">Открыть ролик</span>
+              </div>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ============ FEATURES ============ -->
+    <section class="features" id="features">
+      <div class="section-head">
+        <p class="eyebrow"><span class="dot"></span> Что внутри</p>
+        <h2 class="h2 reveal">Что Cutroom делает с&nbsp;записью</h2>
+      </div>
+
+      <div class="bento">
+        <!-- Layout around face -->
+        <article class="card card--face reveal">
+          <div class="card__vis vis-face" aria-hidden="true">
+            <div class="vf__frame">
+              <div class="vf__person"></div>
+              <div class="vf__box"></div>
+              <div class="vf__el vf__el--title">Главная мысль</div>
+              <div class="vf__el vf__el--cap">субтитры тут</div>
+              <div class="vf__zone"></div>
+            </div>
+            <div class="vf__tabs"><button class="is-on" data-zone="shorts">Shorts</button><button data-zone="reels">Reels</button><button data-zone="tiktok">TikTok</button></div>
+          </div>
+          <div class="card__text">
+            <h3>Графика не лезет на лицо</h3>
+            <p>Ядро находит лицо и ставит элементы выше или ниже него, над субтитрами и внутри безопасной зоны площадки. Потом Cutroom рендерит каждый элемент отдельно и сравнивает с лицом. Если элемент закрыл лицо, агент получает ошибку и переделывает.</p>
+          </div>
+        </article>
+
+        <!-- Cuts -->
+        <article class="card card--cuts reveal">
+          <div class="card__vis vis-wave" aria-hidden="true"><div class="wave" id="wave"></div></div>
+          <div class="card__text">
+            <h3>Паузы, дубли, «э-э»</h3>
+            <p>Агент вырезает тишину, повторные дубли и звуки без слов. Решения он записывает в файл версии, поэтому видно, что именно вырезано.</p>
+          </div>
+        </article>
+
+        <!-- Dictionary -->
+        <article class="card card--dict reveal">
+          <div class="card__vis vis-dict" aria-hidden="true">
+            <div class="ui ui-proposal ui-proposal--solo" data-proposal>
+              <div class="ui-proposal__kind"><svg><use href="#i-book"/></svg>Словарь распознавания · для всех роликов</div>
+              <div class="ui-proposal__what">«не рассеть» → «нейросеть»</div>
+              <div class="ui-proposal__ask"><span>Добавить в словарь?</span><span class="ui-btn ui-btn--sm ui-btn--outline">Нет</span><span class="ui-btn ui-btn--sm" data-yes>Да</span></div>
+              <div class="ui-proposal__done"><svg><use href="#i-check"/></svg>В словаре. Сработает со следующей версии.</div>
+            </div>
+          </div>
+          <div class="card__text">
+            <h3>Словарь автора</h3>
+            <p>Whisper иногда пишет «не рассеть» вместо «нейросеть». Агент предлагает замену, вы нажимаете «Да», и дальше она исправляет расшифровку в каждой новой версии. Тайминг слов в субтитрах сохраняется.</p>
+          </div>
+        </article>
+
+        <!-- Looks -->
+        <article class="card card--looks reveal" id="looks">
+          <div class="card__vis vis-looks" aria-hidden="true">
+            <div class="look-preview" data-look="night">
+              <span class="lp__kicker">совет №3</span>
+              <span class="lp__title">Пишите правки словами</span>
+              <span class="lp__bar"></span>
+            </div>
+          </div>
+          <div class="card__text">
+            <h3>Пакеты вкуса</h3>
+            <p>Пакет задаёт шрифты, цвета, субтитры, свои компоненты и правила для агента. В базовом пакете четыре стиля. Другие пакеты ставятся архивом в настройках.</p>
+            <div class="looks" role="group" aria-label="Стили базового пакета">
+              <button data-look="night" class="is-on">Ночь</button>
+              <button data-look="paper">Бумага</button>
+              <button data-look="clean">Чистый</button>
+              <button data-look="neon">Неон</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Motion kit -->
+        <article class="card card--kit reveal">
+          <div class="card__vis vis-orbit" aria-hidden="true">
+            <div class="orbit">
+              <span style="--i:0"><img src="assets/ill/rocket.png" alt="" width="256" height="256"></span>
+              <span style="--i:1"><img src="assets/ill/brain.png" alt="" width="256" height="256"></span>
+              <span style="--i:2"><img src="assets/ill/light-bulb.png" alt="" width="256" height="256"></span>
+              <span style="--i:3"><img src="assets/ill/fire.png" alt="" width="256" height="256"></span>
+              <span style="--i:4"><img src="assets/ill/magic-wand.png" alt="" width="256" height="256"></span>
+              <span style="--i:5"><img src="assets/ill/stopwatch.png" alt="" width="256" height="256"></span>
+            </div>
+            <img class="orbit__core" src="assets/ill/robot.png" alt="" width="256" height="256">
+          </div>
+          <div class="card__text">
+            <h3>Моушен-графика на Remotion</h3>
+            <p>Заголовки, списки, цифры, окна чата и приложений, наезды. Вместо человечков, нарисованных кодом, агент берёт 195 объёмных иллюстраций. Для движения есть готовая библиотека: пружины, набор текста, переносы между сценами.</p>
+          </div>
+        </article>
+
+        <!-- Critic -->
+        <article class="card card--critic reveal">
+          <div class="card__vis vis-critic" aria-hidden="true">
+            <div class="doc">
+              <div class="doc__name">critique.md</div>
+              <ul>
+                <li>сцены не повторяют голос</li>
+                <li>не больше 10 слов на экране</li>
+                <li>нет стыка-слайда между сценами</li>
+                <li>шаблоны не идут метрономом</li>
+              </ul>
+            </div>
+          </div>
+          <div class="card__text">
+            <h3>Агент проверяет себя</h3>
+            <p>До графики агент пишет раскадровку: что на экране и что зритель получает сверх голоса. После графики он разбирает свою работу в critique.md. Без разбора worker отправляет его на второй заход.</p>
+          </div>
+        </article>
+
+        <!-- Telegram -->
+        <article class="card card--tg reveal">
+          <div class="card__vis vis-tg" aria-hidden="true">
+            <div class="tgchat">
+              <div class="tgmsg tgmsg--bot"><b>«Как я монтирую без монтажёра»</b> смонтирован. Версия v002 ждёт вашего ревью.<span class="tgkb"><em>▶ Показать ролик</em></span></div>
+              <div class="tgmsg tgmsg--bot tgmsg--video"><span class="vid"><i>▶</i></span><span><b>«Как я монтирую без монтажёра»</b> · v002 · 0:58</span><span class="tgkb"><em>🔁 Перемонтировать</em><em>✅ Принять v002</em></span></div>
+              <div class="tgmsg tgmsg--me">0:31 музыку тише</div>
+              <div class="tgmsg tgmsg--bot">Правка добавлена к <b>«Как я монтирую без монтажёра»</b> (v002):<br>• 0:31 — музыку тише<br><br>Ждут перемонтажа: 1.<span class="tgkb"><em>🔁 Перемонтировать</em></span></div>
+            </div>
+          </div>
+          <div class="card__text">
+            <h3>Ревью из Telegram</h3>
+            <p>Бот пишет, когда версия готова, и по кнопке присылает превью. Ответ на видео становится правкой, а таймкод в начале строки привязывает её к месту в ролике.</p>
+          </div>
+        </article>
+
+        <!-- Sound -->
+        <article class="card card--sound reveal">
+          <div class="card__vis vis-sound" aria-hidden="true">
+            <svg class="duck" viewBox="0 0 300 110" preserveAspectRatio="none">
+              <path class="duck__voice" d="M0 70 L40 70 L40 30 L120 30 L120 70 L160 70 L160 26 L250 26 L250 70 L300 70"/>
+              <path class="duck__music" d="M0 40 L40 40 L46 82 L114 82 L120 40 L160 40 L166 84 L244 84 L250 40 L300 40"/>
+            </svg>
+            <div class="lufs"><b data-count="-14">0</b><span>LUFS</span></div>
+          </div>
+          <div class="card__text">
+            <h3>Громкость как в Reels и Shorts</h3>
+            <p>Cutroom выравнивает голос до −14 LUFS. Под речью музыка тише, в паузах громче. Встроено 195 звуковых эффектов, можно добавить свои.</p>
+          </div>
+        </article>
+
+        <!-- Versions -->
+        <article class="card card--versions reveal">
+          <div class="card__vis vis-versions" aria-hidden="true">
+            <div class="ui ui-versions">
+              <div class="ui-tabs" id="uiVtabs"><span>v001</span><span>v002</span><span class="is-on">v003 <svg class="ui-ok"><use href="#i-check"/></svg></span></div>
+              <div class="ui-vlist">
+                <div><b>v001</b><span>0:58 · вырезано 3:14 · Claude Code · opus · $1,12</span></div>
+                <div><b>v002</b><span>0:57 · вырезано 3:15 · Claude Code · opus · $0,74</span></div>
+                <div class="is-on"><b>v003</b><span>0:57 · вырезано 3:15 · Claude Code · opus · $0,55</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="card__text">
+            <h3>Старые версии остаются</h3>
+            <p>Каждый перемонтаж создаёт новую папку. У каждой версии видно модель агента, токены и стоимость прогона.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ NUMBERS ============ -->
+    <section class="numbers" aria-label="В цифрах">
+      <div class="num reveal"><b data-count="195">0</b><span>объёмных иллюстраций и столько же звуковых эффектов в базовом пакете</span></div>
+      <div class="num reveal"><b data-count="1">0</b><span>команда для установки на сервер с доменом и HTTPS</span></div>
+      <div class="num reveal"><b data-count="4">0</b><span>ролика монтируются параллельно, если серверу хватает ядер</span></div>
+      <div class="num reveal"><b>0</b><span>ключей API: агент работает по вашей подписке</span></div>
+    </section>
+
+    <!-- ============ SERVER ============ -->
+    <section class="server" id="server">
+      <div class="server__copy">
+        <p class="eyebrow"><span class="dot"></span> Свой сервер</p>
+        <h2 class="h2 reveal">Всё работает на&nbsp;вашем сервере</h2>
+        <ul class="ticks">
+          <li><b>Один Docker-образ.</b> В нём два сервиса, веб-приложение и worker. Если у сервера есть домен, HTTPS настраивает Caddy.</li>
+          <li><b>Ваша подписка.</b> Агент входит в обычный CLI под вашим аккаунтом. Cutroom не читает и не хранит токены.</li>
+          <li><b>Данные в одном томе Docker.</b> Там исходники, версии, база, профиль вкуса и модели Whisper. Речь распознаётся на сервере. Модели агента уходит только то, что он читает в папке версии: расшифровка, кадры, файлы монтажа.</li>
+          <li><b>Обновление ждёт монтаж.</b> Скрипт ставит очередь на паузу, дожидается начатого ролика и только потом перезапускает Cutroom.</li>
+        </ul>
+      </div>
+
+      <div class="server__side" id="install">
+        <div class="terminal">
+          <div class="term__bar"><i></i><i></i><i></i><span>установка</span>
+            <button class="copy" type="button" data-copy="docker run --rm --entrypoint cat ghcr.io/tomfordrumm/cutroom:latest /opt/cutroom/release/install.sh | sudo bash -s -- --domain cut.example.com">Скопировать</button>
+          </div>
+<pre class="term__static"><code><span class="c"># Linux-сервер с доменом</span>
+<span class="p">$</span> docker run --rm --entrypoint cat \
+    ghcr.io/tomfordrumm/cutroom:latest \
+    /opt/cutroom/release/install.sh \
+  | sudo bash -s -- --domain <span class="y">cut.example.com</span>
+
+<span class="c"># обновить, дождавшись конца монтажа</span>
+<span class="p">$</span> cd /opt/cutroom &amp;&amp; sudo ./update.sh</code></pre>
+        </div>
+
+        <div class="pipe" aria-label="Схема: браузер, приложение, очередь, worker, финальный ролик">
+          <svg viewBox="0 0 560 230" role="img" aria-hidden="true">
+            <defs>
+              <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+            </defs>
+            <g class="pipe__flows">
+              <path d="M96 52 H168"/>
+              <path d="M280 52 H352"/>
+              <path d="M410 76 V112 H130 V150"/>
+              <path d="M410 76 V150"/>
+              <path d="M410 76 V112 H270 V150"/>
+              <path d="M190 173 H210"/>
+              <path d="M330 173 H350"/>
+              <path d="M470 173 H490"/>
+            </g>
+            <g class="pipe__nodes">
+              <rect x="10" y="30" width="86" height="44" rx="10"/><text x="53" y="57">браузер</text>
+              <rect x="168" y="30" width="112" height="44" rx="10"/><text x="224" y="50">app</text><text class="s" x="224" y="64">API · SQLite</text>
+              <rect x="352" y="30" width="116" height="46" rx="10" class="hot"/><text x="410" y="50">worker</text><text class="s" x="410" y="64">очередь</text>
+              <rect x="70" y="150" width="120" height="46" rx="10"/><text x="130" y="170">Whisper</text><text class="s" x="130" y="184">паузы · дубли</text>
+              <rect x="210" y="150" width="120" height="46" rx="10"/><text x="270" y="170">агент</text><text class="s" x="270" y="184">claude / codex</text>
+              <rect x="350" y="150" width="120" height="46" rx="10"/><text x="410" y="170">FFmpeg</text><text class="s" x="410" y="184">Remotion</text>
+              <rect x="490" y="150" width="62" height="46" rx="10" class="out"/><text x="521" y="177">mp4</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ FAQ ============ -->
+    <section class="faq" id="faq">
+      <div class="section-head">
+        <p class="eyebrow"><span class="dot"></span> Вопросы</p>
+        <h2 class="h2 reveal">Что знать до&nbsp;установки</h2>
+      </div>
+      <div class="faq__list">
+        <details class="reveal">
+          <summary>Можно выгрузить проект в Premiere, Final Cut или DaVinci?</summary>
+          <p>Нет. Cutroom отдаёт только финальный файл. Если что-то не нравится, напишите правку, и агент перемонтирует.</p>
+        </details>
+        <details class="reveal">
+          <summary>Нужен ли ключ API?</summary>
+          <p>Нет. Агент работает по вашей подписке. Войти в Claude Code или Codex CLI можно в терминале прямо в интерфейсе Cutroom: для Claude это <code>claude</code>, потом <code>/login</code>. В настройках виден расход каждого прогона. Для подписки это расчёт по ценам API, деньги по нему не списываются.</p>
+        </details>
+        <details class="reveal">
+          <summary>Какой нужен сервер? Видеокарта?</summary>
+          <p>Видеокарта не нужна, всё считается на процессоре. На каждый параллельный монтаж нужно примерно 4 ядра и 4 ГБ памяти. Превью 720p с графикой на 35 секунд рендерится около двух минут. Финал выходит в 1080p по короткой стороне.</p>
+        </details>
+        <details class="reveal">
+          <summary>Как он понимает, где у меня лицо?</summary>
+          <p>Ядро один раз находит лицо в исходнике через OpenCV YuNet. Агент ставит элементы с <code>position: "auto"</code>, а <code>cutroom gfx review</code> рендерит каждый элемент на прозрачном кадре и сравнивает с лицом, субтитрами и безопасной зоной.</p>
+        </details>
+        <details class="reveal">
+          <summary>Откуда музыка?</summary>
+          <p>Треки загружаете вы, своей музыки в Cutroom нет. Встроено 195 коротких эффектов Kenney под лицензией CC0. Если отметить трек музыкой по умолчанию, агент будет ставить его фоном в каждый ролик.</p>
+        </details>
+        <details class="reveal">
+          <summary>Насколько это готово?</summary>
+          <p>Это ранняя версия, и название пока рабочее. Сейчас у ролика один исходник, загрузка идёт без докачки, а вход защищён одним паролем владельца.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- ============ FINAL CTA ============ -->
+    <section class="final">
+      <div class="final__cutline" aria-hidden="true">
+        <span class="final__line"></span>
+        <span class="final__line final__line--cut"></span>
+        <img class="final__scissors" src="assets/ill/scissors.png" alt="" width="256" height="256">
+      </div>
+      <h2 class="final__title reveal">Хватит резать<br>паузы <em>руками</em></h2>
+      <p class="final__lead reveal">Вы записываете ролик и пишете правки. Монтирует агент.</p>
+      <div class="hero__cta reveal">
+        <a class="btn magnetic" href="#install"><span>Установить Cutroom</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>Cutroom · рабочее название · 2026</span>
+    <span class="foot__credits">Иллюстрации: Microsoft Fluent Emoji 3D, MIT. Шрифты: Unbounded, Manrope, PT Serif, SIL OFL 1.1.</span>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>
