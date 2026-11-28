@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowUpCircle, AudioLines, Bell, Bot, Clapperboard, Layers, LogOut, Music, Palette, Volume2, Wallet, type LucideIcon } from "lucide-react"
+import { ArrowUpCircle, AudioLines, Bell, Bot, Clapperboard, FileArchive, Layers, LogOut, Music, Palette, Volume2, Wallet, type LucideIcon } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link, Navigate, NavLink, useParams } from "react-router-dom"
 import { toast } from "sonner"
 import { useAppState } from "@/App"
 import { AgentPicker } from "@/components/AgentPicker"
+import { DiagnosticsExport } from "@/components/DiagnosticsExport"
 import { EngineSettings } from "@/components/EngineSettings"
 import { ImageSettings } from "@/components/ImageSettings"
 import { Library } from "@/components/Library"
@@ -35,6 +36,7 @@ const SECTIONS: Section[] = [
   { id: "queue", label: "Очередь монтажа", icon: Layers, description: "Сколько роликов монтировать одновременно.", render: () => <QueueSection /> },
   { id: "usage", label: "Расходы", icon: Wallet, description: "Сколько токенов и денег ушло на работу агента.", render: () => <UsageSection /> },
   { id: "notifications", label: "Уведомления", icon: Bell, description: "Сообщения, когда ролик ждёт вас.", render: () => <NotificationsSection /> },
+  { id: "diagnostics", label: "Диагностика", icon: FileArchive, description: "Архив с логами агента и правками, чтобы показать разработчику, как идёт монтаж.", render: () => <DiagnosticsSection /> },
   { id: "updates", label: "Обновления", icon: ArrowUpCircle, description: "Версия Cutroom и как поставить новую.", render: () => <UpdatesSection /> },
 ]
 
@@ -223,6 +225,14 @@ function UpdatesSection() {
   return (
     <Block title="Версия" description="Cutroom раз в несколько часов сверяется с опубликованными версиями. Обновление вы запускаете сами, когда удобно.">
       <VersionSettings />
+    </Block>
+  )
+}
+
+function DiagnosticsSection() {
+  return (
+    <Block title="Выгрузка для разработчика" description="Архив собирается на этом сервере и скачивается к вам. Никуда сам не отправляется: передаёте его вы.">
+      <DiagnosticsExport />
     </Block>
   )
 }

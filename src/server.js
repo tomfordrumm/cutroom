@@ -22,6 +22,7 @@ import { assetsDir, builtinSounds, categoryDir, checkUpload, freeName, LIBRARY_C
 import { isWhisperModel, modelDownloaded, WHISPER_MODELS, whisperModelId } from "./models.js";
 import { listSources } from "./sources.js";
 import { versionInfo, VERSION } from "./release.js";
+import { buildDiagnostics, parseVideoIds } from "./diagnostics.js";
 import { attachTerminal } from "./terminal.js";
 import { ensureWaveform, versionTimeline } from "./timeline.js";
 import { acceptVersion, addComment, startEdit } from "./video-actions.js";
@@ -459,6 +460,15 @@ route("GET", "/api/videos", (req, res) => {
 });
 route("GET", "/api/version", async (req, res, { query }) => send(res, 200, await versionInfo({ refresh: query.get("refresh") === "1" })));
 route("GET", "/api/usage", (req, res) => send(res, 200, usageSummary()));
+// Logs, agent answers, revisions and failed jobs as one archive; no media, no sign-ins or tokens.
+route("GET", "/api/diagnostics", async (req, res, { query }) => {
+  const archive = await buildDiagnostics({ videoIds: parseVideoIds(query.get("videos")) });
+  try {
+    await serveFile(req, res, archive.file, { download: true });
+  } finally {
+    await archive.cleanup();
+  }
+});
 route("POST", "/api/videos", async (req, res) => {
   const { title, brief = "" } = await readBody(req);
   if (!String(title ?? "").trim()) throw new HttpError(400, "Нужно название");
