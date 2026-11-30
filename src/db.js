@@ -7,7 +7,9 @@ import { config } from "./config.js";
 
 mkdirSync(path.dirname(config.paths.db), { recursive: true });
 export const db = new DatabaseSync(config.paths.db);
-db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+// busy_timeout first: switching to WAL takes a lock too, and the agent's `cutroom`
+// commands open the database next to the worker.
+db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 db.exec(`
 CREATE TABLE IF NOT EXISTS videos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

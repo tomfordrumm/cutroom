@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { buildCut, exists, loadVersion, readJson } from "./cut.js";
+import { buildCut, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
 import { prepareGraphics, readGraphics, renderIllustrationsSheet, renderMovesSheet, renderStills, reviewGraphics, weakTransitions } from "./graphics.js";
 import { checkScenes } from "./scenes.js";
 import { checkClip, clipStills, listClips, newClip, refreshLook, renderClip, runInClip } from "./clips.js";
@@ -14,7 +14,8 @@ import { generateImage, imagesSnapshot, listImages, REDO_LIMIT } from "./images.
 const HELP = `Инструменты монтажёра Cutroom. Запускать в папке версии.
 
   cutroom cut                 собрать склейку из decisions.json и overrides.json:
-                              out/cut.mp4 и timeline.json; печатает, что осталось
+                              timeline.json сразу, видео out/cut.mp4 — в фоне;
+                              печатает, что осталось
   cutroom frame <t> [t…]      кадры склейки без графики → frames/frame-<t>.jpg
   cutroom gfx check           проверить graphics.json и показать, где окажется графика
   cutroom gfx still <t> [t…]  кадры с графикой → frames/gfx-<t>.png
@@ -63,10 +64,16 @@ async function programTimes(dir, args) {
   });
 }
 
+const progressLine = (message, percent) => (percent == null || percent % 25 === 0 ? process.stderr.write(`${message}\n`) : null);
+
 async function needCut(dir) {
-  if (!(await exists(path.join(dir, "timeline.json"))) || !(await exists(path.join(dir, "out", "cut.mp4")))) {
-    throw new Error("Сначала соберите склейку: cutroom cut");
-  }
+  if (!(await exists(path.join(dir, "timeline.json")))) throw new Error("Сначала соберите склейку: cutroom cut");
+}
+
+/** Frames need the cut video: wait for the background render or make it here. */
+async function needCutVideo(dir) {
+  await needCut(dir);
+  await ensureCutVideo(dir, { onProgress: progressLine });
 }
 
 async function main([command, sub, ...rest]) {
@@ -76,18 +83,33 @@ async function main([command, sub, ...rest]) {
   const version = await loadVersion(dir);
 
   if (command === "cut") {
-    const result = await buildCut(dir, { onProgress: (message, percent) => percent == null || percent % 25 === 0 ? process.stderr.write(`${message}\n`) : null });
+    const result = await buildCut(dir, { render: false, onProgress: progressLine });
     const { timeline } = result;
     const removed = version.media.duration - timeline.duration;
+    const video = await startCutRender(dir, result);
     console.log(`Склейка: ${timeline.duration.toFixed(2)} с из ${version.media.duration.toFixed(2)} с, вырезано ${removed.toFixed(2)} с, кусков ${timeline.segments.length}.`);
-    console.log(`Видео: out/cut.mp4${result.rendered ? "" : " (без изменений)"}. Таймлайн: timeline.json.\n`);
-    console.log("Что осталось (время склейки ← время исходника):");
-    for (const unit of timeline.units) console.log(`  ${fmt(unit.programStart)}–${fmt(unit.programEnd)} ← ${unit.sourceStart.toFixed(2)}–${unit.sourceEnd.toFixed(2)}  ${unit.id}  ${unit.text}`);
+    const state = {
+      fresh: "без изменений",
+      started: "рендерится в фоне; cutroom frame, gfx still и gfx review дождутся его сами, проверять рендер не нужно",
+      deferred: "соберут cutroom frame, gfx still и gfx review, когда понадобится",
+      stopped: "не рендерится: монтаж отменён",
+    }[video];
+    console.log(`Таймлайн: timeline.json. Видео out/cut.mp4: ${state}.\n`);
+    // Text in short: the whole of it is in transcript.md, and every `cut` lands in the agent's context.
+    const short = (text) => (text.length > 60 ? `${text.slice(0, 59)}…` : text);
+    console.log("Что осталось (время склейки ← время исходника, текст — в transcript.md):");
+    for (const unit of timeline.units) console.log(`  ${fmt(unit.programStart)}–${fmt(unit.programEnd)} ← ${unit.sourceStart.toFixed(2)}–${unit.sourceEnd.toFixed(2)}  ${unit.id}  ${short(unit.text)}`);
+    return;
+  }
+
+  // Internal: the background render `cutroom cut` starts.
+  if (command === "cut-video") {
+    await runRenderer(dir, { onProgress: progressLine });
     return;
   }
 
   if (command === "frame") {
-    await needCut(dir);
+    await needCutVideo(dir);
     const times = await programTimes(dir, [sub, ...rest].filter(Boolean));
     await mkdir(path.join(dir, "frames"), { recursive: true });
     for (const t of times) {
@@ -214,7 +236,7 @@ async function main([command, sub, ...rest]) {
   }
 
   if (command === "gfx" && sub === "still") {
-    await needCut(dir);
+    await needCutVideo(dir);
     const times = await programTimes(dir, rest);
     const cut = await readJson(path.join(dir, "out", "cut.json"));
     const { written, warnings } = await renderStills(dir, times, {
@@ -228,7 +250,7 @@ async function main([command, sub, ...rest]) {
   }
 
   if (command === "gfx" && sub === "review") {
-    await needCut(dir);
+    await needCutVideo(dir);
     const cut = await readJson(path.join(dir, "out", "cut.json"));
     const report = await reviewGraphics(dir, {
       duration: version.media.duration,

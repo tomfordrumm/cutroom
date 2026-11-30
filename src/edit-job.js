@@ -13,7 +13,7 @@
 //     build.json     how it was built
 //     out/cut.mp4 (no graphics), out/preview.mp4, out/report.json, out/final.mp4
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, readdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { analyze, createReport } from "@openroughcut/core";
 import { assertSameSource, buildReviewPacket, DECISIONS_FORMAT, sourceFingerprint } from "@openroughcut/core/agent-review.js";
@@ -22,9 +22,10 @@ import { probeMedia } from "@openroughcut/core/media.js";
 import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js";
 import { imagesSnapshot } from "./images.js";
 import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./agent.js";
+import { limitMessage } from "./agent-limit.js";
 import { config, versionName, videoDir } from "./config.js";
 import { addMessage, db, getSetting, getVideo, messageAttachments, now, updateJob, updateVideo } from "./db.js";
-import { buildCut, exists, previewResolution, readAnswer, readJson, shortSideResolution, writeJson } from "./cut.js";
+import { buildCut, exists, previewResolution, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
 import { detectFaces, facesSummary } from "./faces.js";
 import { customComponents, graphicsMediaRefs, readGraphics, renderGraphicsVideo, reviewGraphics, safeArea, validateGraphics, weakTransitions } from "./graphics.js";
 import { assetsDir, freezeMedia, listAssets, listLibrary, mediaMarkdown, versionVideoId } from "./library.js";
@@ -36,6 +37,7 @@ import { checkScenes, critiqueProblems } from "./scenes.js";
 import { enginesSnapshot, engineGuide, HYPERFRAMES } from "./engines.js";
 import { ingestRemember } from "./proposals.js";
 import { recordRun } from "./usage.js";
+import { measureSilences, settleSilences, silencesMarkdown, storedSilences } from "./silences.js";
 import { listSources } from "./sources.js";
 import { ensureWaveform, programRangeToSource, versionTimeline } from "./timeline.js";
 
@@ -59,7 +61,7 @@ export function analysisSettings() {
   };
 }
 
-function transcriptMarkdown(packet, sounds = []) {
+function transcriptMarkdown(packet, sounds = [], silences = null, settings = null) {
   const lines = ["# Расшифровка по единицам", "", "id | начало–конец, с | текст | кем вырезано", "---|---|---|---"];
   for (const unit of packet.units) {
     lines.push(`${unit.id} | ${unit.start.toFixed(2)}–${unit.end.toFixed(2)} | ${unit.text.replace(/\|/g, "/")} | ${unit.cutBy ?? ""}`);
@@ -75,6 +77,7 @@ function transcriptMarkdown(packet, sounds = []) {
   for (const sound of sounds) {
     lines.push(`- ${sound.start.toFixed(2)}–${sound.end.toFixed(2)} с: ${sound.applied ? "ВЫРЕЗАН" : "оставлен"}${sound.removedText ? `, распознано как «${sound.removedText}»` : ""}`);
   }
+  if (settings) lines.push("", ...silencesMarkdown(silences, settings));
   return `${lines.join("\n")}\n`;
 }
 
@@ -91,26 +94,43 @@ async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
   const packetPath = path.join(dir, "review.json");
   const mediaPath = path.join(dir, "media.json");
   const soundsPath = path.join(dir, "sounds.json");
+  // Analyses made before silences.json keep reading pauses from the audio at the fixed level.
+  const silencesPath = path.join(dir, "silences.json");
   if (await exists(packetPath)) {
     const sounds = await exists(soundsPath) ? await readJson(soundsPath) : [];
+    const silences = await exists(silencesPath) ? await readJson(silencesPath) : null;
     const media = await readJson(mediaPath);
     const faces = await ensureFaces(dir, sourcePath, media, { signal, step });
     const asr = await exists(path.join(dir, "asr.json")) ? await readJson(path.join(dir, "asr.json")) : { model };
-    return { dir, packet: await readJson(packetPath), media, sounds, faces, fingerprint, settings, asr, reused: true };
+    return { dir, packet: await readJson(packetPath), media, sounds, silences, faces, fingerprint, settings, asr, reused: true };
   }
   await mkdir(dir, { recursive: true });
   step("models", "Проверяю модели Whisper");
   const models = await ensureModels(model, (message) => step("models", message));
   step("analyze", "Читаю звук и ищу паузы");
   const media = await probeMedia(sourcePath, { signal });
+  const measured = await measureSilences(sourcePath, media, settings, { signal });
   const prompt = whisperPrompt(activeEntries(videoId));
   const asrStarted = Date.now();
-  const analysis = await analyze(sourcePath, settings, {
+  // Whisper hears exactly what it heard before adaptive pauses: nothing is lost before it transcribes.
+  const heard = await analyze(sourcePath, settings, {
     signal,
     media,
     models,
     whisper: { prompt, threads: config.whisperThreads },
+    dependencies: { detectSilences: storedSilences(measured.fixed) },
     onProgress: ({ message, percent }) => step("analyze", message, percent),
+  });
+  const silences = settleSilences(measured.choice, measured, {
+    transcript: heard.transcription, duration: media.duration, minimumSilence: settings.minimumSilence, shortest: measured.shortest, levels: measured.levels, times: measured.times,
+  });
+  // Sounds without words follow the pauses the cut will use, as `cutroom cut` recomputes them.
+  const analysis = silences.method === "fixed" ? heard : await analyze(sourcePath, { ...settings, thresholdDb: silences.thresholdDb }, {
+    signal,
+    media,
+    models,
+    speech: { transcript: heard.transcription, textEdits: heard.textEdits },
+    dependencies: { detectSilences: storedSilences(silences.ranges) },
   });
   const packet = buildReviewPacket({
     inputPath: sourcePath,
@@ -129,11 +149,12 @@ async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
   }));
   await writeJson(mediaPath, media);
   await writeJson(soundsPath, sounds);
+  await writeJson(silencesPath, silences);
   const faces = await ensureFaces(dir, sourcePath, media, { signal, step });
   const asr = { model, prompt, threads: config.whisperThreads, seconds: Math.round((Date.now() - asrStarted) / 1000) };
   await writeJson(path.join(dir, "asr.json"), asr);
   await writeJson(packetPath, packet);
-  return { dir, packet, media, sounds, faces, fingerprint, settings, asr, reused: false };
+  return { dir, packet, media, sounds, silences, faces, fingerprint, settings, asr, reused: false };
 }
 
 /** Face track once per recording, next to the analysis. A failure leaves graphics unchecked, not the edit. */
@@ -244,13 +265,26 @@ function illustrationsMarkdown(pack) {
   return lines.join("\n");
 }
 
-async function writeAgentContext(video, dir, { packet, media, sounds, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
+// The files an agent writes as its answer; see the folder layout at the top.
+const ANSWER_FILES = ["decisions.json", "overrides.json", "graphics.json", "scenes.json", "reply.md"];
+
+/** Whether the agent wrote any answer file at or after `since` (ms). */
+async function answerWrittenSince(dir, since) {
+  const custom = await readdir(path.join(dir, "custom")).catch(() => []);
+  for (const file of [...ANSWER_FILES, ...custom.map((name) => path.join("custom", name))]) {
+    const info = await stat(path.join(dir, file)).catch(() => null);
+    if (info && info.mtimeMs >= since) return true;
+  }
+  return false;
+}
+
+async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
   const instructions = await readFile(path.join(config.paths.instructions, "AGENTS.md"), "utf8");
   await writeFile(path.join(dir, "AGENTS.md"), instructions);
   await writeFile(path.join(dir, "CLAUDE.md"), instructions);
   await writeFile(path.join(dir, "taste.md"), (await readText(path.join(config.paths.taste, "profile.md"))) || "Профиль вкуса пока пуст.\n");
   await writeJson(path.join(dir, "review.json"), packet);
-  await writeFile(path.join(dir, "transcript.md"), transcriptMarkdown(packet, sounds));
+  await writeFile(path.join(dir, "transcript.md"), transcriptMarkdown(packet, sounds, silences, settings));
   if (faces) await writeJson(path.join(dir, "faces.json"), faces);
   await writeFile(path.join(dir, "layout.md"), layoutMarkdown(media, faces, pack));
   await writeFile(path.join(dir, "illustrations.md"), illustrationsMarkdown(pack));
@@ -385,8 +419,11 @@ export async function runEditJob(job, { signal }) {
   const number = (video.latest_version ?? 0) + 1;
   const name = versionName(number);
   const dir = path.join(videoDir(video.id), "versions", name);
+  // A render the agent's `cutroom cut` left running must not write into the folder being replaced.
+  await stopCutRender(dir);
   await rm(dir, { recursive: true, force: true });
   await mkdir(path.join(dir, "out"), { recursive: true });
+  signal.addEventListener("abort", () => { stopCutRender(dir).catch(() => {}); }, { once: true });
   updateJob(job.id, { version: number });
 
   // Pending comments belong to this version's request from now on.
@@ -394,7 +431,7 @@ export async function runEditJob(job, { signal }) {
   const comments = await commentsFor(video.id, number);
 
   const prepared = await prepareAnalysis(video.id, sourcePath, { signal, step });
-  const { media, sounds, faces, fingerprint, settings } = prepared;
+  const { media, sounds, silences, faces, fingerprint, settings } = prepared;
   assertSameSource(prepared.packet, fingerprint, media.duration, "Кэш анализа");
   signal.throwIfAborted();
   // The author's dictionary, frozen into this version: later changes reach the next one.
@@ -410,7 +447,7 @@ export async function runEditJob(job, { signal }) {
   const packInfo = await snapshotPack(await resolvePack(getSetting("pack", DEFAULT_PACK)), dir);
   const pack = await versionPack(dir);
   const materials = await materialsFor(video.id);
-  await writeAgentContext(video, dir, { packet, media, sounds, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
+  await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
 
   let answer;
   let agentRun = null;
@@ -426,10 +463,13 @@ export async function runEditJob(job, { signal }) {
     const status = agentStatus();
     if (!status[agent]) throw new Error(`${AGENT_LABELS[agent]} не подключён. Откройте «Настройки → Агент» и войдите своей подпиской.`);
     const logPath = path.join(dir, "agent.log");
-    const basePrompt = "Ты монтажёр в Cutroom. Прочитай AGENTS.md в текущей папке и выполни задачу из request.json. Работай только в текущей папке. Инструменты: команда cutroom (cutroom --help).";
+    // Both agents load AGENTS.md (CLAUDE.md) into their context themselves: asking
+    // to read it made them cat 43 KB again, carried through every later call.
+    const basePrompt = "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Инструменты: команда cutroom (cutroom --help).";
     let prompt = basePrompt;
     const { model, effort } = normalizeAgentModels(getSetting("agentModels", {}))[agent];
     agentRun = { model: model || null, effort: effort || null, usedModel: null, usage: null };
+    const agentStarted = Date.now();
     for (let attempt = 1; attempt <= 2; attempt++) {
       step("agent", attempt === 1 ? `${AGENT_LABELS[agent]} изучает материал` : `${AGENT_LABELS[agent]} исправляет ответ`);
       const runStarted = now();
@@ -442,8 +482,13 @@ export async function runEditJob(job, { signal }) {
       agentRun.usage = addUsage(agentRun.usage, result.usage);
       signal.throwIfAborted();
       agentRun.usedModel = result.model ?? agentRun.usedModel;
+      // Out of the subscription's limit: whatever is in the folder is the last version's
+      // answer or half of a new one, and must not pass for this version.
+      if (result.limit) throw new Error(limitMessage(AGENT_LABELS[agent], result.limit, { worked: (agentRun.usage?.outputTokens ?? 0) > 0 }));
       try {
-        if (result.exitCode !== 0 && !(await exists(path.join(dir, "decisions.json")))) {
+        // A crash after the answer was written still leaves an answer. The last version's
+        // files are copied in beforehand, so only what the agent wrote in this job counts.
+        if (result.exitCode !== 0 && !(await answerWrittenSince(dir, agentStarted))) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
         answer = await validateVersion(dir, packet, media.duration);
