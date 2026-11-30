@@ -19,7 +19,7 @@ import {
   bindIfStart, call, escapeHtml, messageTarget, readTelegram, rememberMessage, send, sendVideoFile, setBotPolling, uploadedPreview, videoLink,
 } from "./notify.js";
 import { versionTimeline } from "./timeline.js";
-import { acceptVersion, addComment, pendingComments, startEdit } from "./video-actions.js";
+import { acceptVersion, addComment, continueEdit, pendingComments, startEdit } from "./video-actions.js";
 
 // Telegram takes videos up to 50 MB from a bot.
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -153,6 +153,10 @@ async function takeButton(query) {
       const video = await startEdit(videoId);
       await answer("Отправлено на перемонтаж");
       await send(`<b>«${escapeHtml(video.title)}»</b> отправлен на перемонтаж. Напишу, когда новая версия будет готова.`);
+    } else if (action === "resume") {
+      const video = continueEdit(videoId);
+      await answer("Продолжаю монтаж");
+      await send(`<b>«${escapeHtml(video.title)}»</b>: продолжаю монтаж после лимита. Напишу, когда версия будет готова.`);
     } else if (action === "accept") {
       const video = getVideo(videoId);
       if (!video) throw new Error("Этого ролика больше нет в Cutroom.");

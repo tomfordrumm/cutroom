@@ -25,7 +25,7 @@ import { versionInfo, VERSION } from "./release.js";
 import { buildDiagnostics, parseVideoIds } from "./diagnostics.js";
 import { attachTerminal } from "./terminal.js";
 import { ensureWaveform, versionTimeline } from "./timeline.js";
-import { acceptVersion, addComment, startEdit } from "./video-actions.js";
+import { acceptVersion, addComment, continueEdit, startEdit } from "./video-actions.js";
 import { startTelegramBot } from "./telegram-bot.js";
 
 const MIME = {
@@ -578,11 +578,16 @@ route("POST", "/api/videos/:id/edit", async (req, res, { params }) => {
   const video = requireVideo(params.id);
   send(res, 202, videoSummary(await startEdit(video.id)));
 });
+route("POST", "/api/videos/:id/resume", (req, res, { params }) => {
+  const video = requireVideo(params.id);
+  send(res, 202, videoSummary(continueEdit(video.id)));
+});
 route("POST", "/api/videos/:id/cancel", (req, res, { params }) => {
   const video = requireVideo(params.id);
   const job = activeJob(video.id);
   if (!job) throw new HttpError(409, "Нечего отменять");
-  if (job.status === "queued") {
+  // A paused job holds no process: stop it like a queued one. Its folder stays as the agent left it.
+  if (job.status === "queued" || job.status === "paused") {
     db.prepare("UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ?").run(now(), job.id);
     if (job.kind === "edit") updateVideo(video.id, { stage: video.latest_version ? "review" : "draft" });
   } else {

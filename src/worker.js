@@ -3,8 +3,8 @@
 // at the same time. A job's progress, failure and cancellation live on the
 // job; the video keeps its own stage.
 import { setTimeout as sleep } from "node:timers/promises";
-import { addMessage, db, getJob, getSetting, getVideo, now, updateJob, updateVideo } from "./db.js";
-import { runEditJob, runFinalJob } from "./edit-job.js";
+import { addMessage, db, getJob, getSetting, getVideo, now, pausedJobsDue, resumeJob, updateJob, updateVideo } from "./db.js";
+import { LimitPause, runEditJob, runFinalJob } from "./edit-job.js";
 import { ensureModels, whisperModelId } from "./models.js";
 import { notifyVideo } from "./notify.js";
 import { jobConcurrency } from "./queue.js";
@@ -46,6 +46,14 @@ async function run(job) {
     if (job.kind === "edit") notifyVideo(job.video_id, "review", { version: video?.latest_version });
     if (job.kind === "final") notifyVideo(job.video_id, "final", { version: job.version ?? video?.accepted_version });
   } catch (error) {
+    if (error instanceof LimitPause && !controller.signal.aborted) {
+      // The usage limit is not a failure: the folder and the agent's session wait for the reset.
+      updateJob(job.id, { status: "paused", step: error.message, progress: null, error: null, resume: JSON.stringify(error.resume) });
+      addMessage(job.video_id, "system", error.message);
+      notifyVideo(job.video_id, "paused", { error: error.message });
+      log(`job ${job.id} paused: ${error.message}`);
+      return;
+    }
     const cancelled = controller.signal.aborted;
     const message = cancelled ? "Отменено" : error.message;
     updateJob(job.id, { status: cancelled ? "cancelled" : "failed", error: message, finished_at: now() });
@@ -73,6 +81,11 @@ async function main() {
     // lets running jobs finish and holds new ones back.
     // While update.sh waits for running edits, nothing new starts.
     const limit = queuePause() ? 0 : jobConcurrency(getSetting("jobConcurrency"));
+    // Paused at a usage limit whose reset time is known: back in the queue once it has passed.
+    for (const job of pausedJobsDue()) {
+      resumeJob(job.id);
+      log(`job ${job.id} resumed after the usage limit reset`);
+    }
     while (running.size < limit) {
       const job = nextJob();
       if (!job) break;

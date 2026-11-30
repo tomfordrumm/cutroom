@@ -4,7 +4,8 @@ export type AgentId = "claude" | "codex" | "none"
 export type Job = {
   id: number
   kind: "edit" | "final"
-  status: "queued" | "running" | "done" | "failed" | "cancelled"
+  /** paused: the agent hit its subscription's usage limit; the edit continues from where it stopped. */
+  status: "queued" | "running" | "paused" | "done" | "failed" | "cancelled"
   step: string | null
   progress: number | null
   error: string | null
@@ -236,7 +237,7 @@ export function fmtTime(seconds: number | null | undefined, tenths = false) {
   return `${m}:${String(whole).padStart(2, "0")}${tail}`
 }
 
-export const isActive = (job: Job | null | undefined): job is Job & { status: "queued" | "running" } => !!job && (job.status === "queued" || job.status === "running")
+export const isActive = (job: Job | null | undefined): job is Job & { status: "queued" | "running" | "paused" } => !!job && (job.status === "queued" || job.status === "running" || job.status === "paused")
 
 /** 1.3067 → "$1,31"; null → "—". */
 export const fmtUsd = (value: number | null | undefined) =>

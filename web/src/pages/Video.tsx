@@ -311,7 +311,12 @@ export default function VideoPage() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {running ? (
+          {data.job?.status === "paused" ? (
+            <>
+              <Button onClick={() => act("resume")}><Play /> Продолжить</Button>
+              <Button variant="outline" onClick={() => act("cancel")}><Square /> Остановить</Button>
+            </>
+          ) : running ? (
             <Button variant="outline" onClick={() => act("cancel")}><Square /> Остановить</Button>
           ) : (
             <>

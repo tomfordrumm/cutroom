@@ -211,7 +211,8 @@ export async function sendTest() {
 export async function notifyVideo(videoId, event, { version = null, error = null, kind = "edit" } = {}) {
   try {
     const state = telegramState();
-    if (!state.connected || !state.events[event]) return false;
+    // A pause at the usage limit is told whenever failures are: both stop an edit until someone acts.
+    if (!state.connected || !state.events[event === "paused" ? "failed" : event]) return false;
     const video = getVideo(videoId);
     if (!video) return false;
     const title = `«${escape(video.title)}»`;
@@ -220,10 +221,12 @@ export async function notifyVideo(videoId, event, { version = null, error = null
       review: `<b>${title}</b> смонтирован. ${name ? `Версия ${name} ждёт` : "Ждёт"} вашего ревью.`,
       failed: `${kind === "final" ? "Рендер финала" : "Монтаж"} <b>${title}</b> не удался.${error ? `\n${escape(String(error).slice(0, 300))}` : ""}`,
       final: `Финальный файл <b>${title}</b>${name ? ` (${name})` : ""} готов, можно скачать.`,
+      paused: `Монтаж <b>${title}</b> на паузе.${error ? `\n${escape(String(error).slice(0, 300))}` : ""}`,
     }[event];
     const link = videoLink(video.id);
     // A new version can be watched right in Telegram; replies to it become comments.
-    const buttons = event === "review" && version ? [[{ text: "▶ Показать ролик", callback_data: `show:${video.id}:${version}` }]] : [];
+    const buttons = event === "review" && version ? [[{ text: "▶ Показать ролик", callback_data: `show:${video.id}:${version}` }]]
+      : event === "paused" ? [[{ text: "▶ Продолжить", callback_data: `resume:${video.id}` }]] : [];
     const message = await send(text, { link, buttons });
     if (message && event === "review" && version) rememberMessage(message, video.id, version);
     return Boolean(message);

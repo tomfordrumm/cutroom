@@ -79,7 +79,7 @@ export function runsFromLog(text) {
   let current = null;
   for (const line of String(text).split("\n")) {
     // Logs written before model choice have no model= and effort=.
-    const header = /^=== (\S+) (claude|codex)(?: model=(\S+) effort=(\S+))? ===$/.exec(line);
+    const header = /^=== (\S+) (claude|codex)(?: model=(\S+) effort=(\S+))?(?: resume=\S+)? ===$/.exec(line);
     if (header) {
       const setting = (value) => (!value || value === "default" ? null : value);
       current = { startedAt: header[1], agent: header[2], model: setting(header[3]), effort: setting(header[4]), collector: usageCollector(header[2]), usedModel: null };

@@ -61,6 +61,11 @@ for (const [name, type] of [
   if (!messageColumns.includes(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
 }
 
+// A job paused at the agent's usage limit (status 'paused') keeps in `resume`
+// what it needs to continue: its version, the agent's session, the reset time.
+const jobColumns = db.prepare("PRAGMA table_info(jobs)").all().map((column) => column.name);
+if (!jobColumns.includes("resume")) db.exec("ALTER TABLE jobs ADD COLUMN resume TEXT");
+
 export const now = () => new Date().toISOString();
 
 export function getSetting(key, fallback = null) {
@@ -101,8 +106,22 @@ export function messageAttachments(row) {
   }
 }
 
+/** The video's job in progress: queued, running or paused at the usage limit (its folder must not be replaced). */
 export function activeJob(videoId) {
-  return db.prepare("SELECT * FROM jobs WHERE video_id = ? AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1").get(videoId) ?? null;
+  return db.prepare("SELECT * FROM jobs WHERE video_id = ? AND status IN ('queued', 'running', 'paused') ORDER BY id DESC LIMIT 1").get(videoId) ?? null;
+}
+
+/** Put a paused job back in the queue; it continues where the agent stopped. */
+export function resumeJob(id) {
+  db.prepare("UPDATE jobs SET status = 'queued', cancel_requested = 0, step = ?, error = NULL WHERE id = ? AND status = 'paused'").run("Продолжаю после лимита", id);
+}
+
+/** Paused jobs whose limit has reset by `at` (ms): only Claude Code tells the reset time. */
+export function pausedJobsDue(at = Date.now()) {
+  return db.prepare("SELECT * FROM jobs WHERE status = 'paused' AND resume IS NOT NULL").all().filter((job) => {
+    // A minute after the reset, so the first request does not race it.
+    try { const reset = JSON.parse(job.resume).limit?.resetsAt; return Number.isFinite(reset) && reset > 0 && reset + 60_000 <= at; } catch { return false; }
+  });
 }
 
 export function enqueueJob(videoId, kind, version = null) {

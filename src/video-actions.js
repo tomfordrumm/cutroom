@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { agentStatus, AGENT_LABELS } from "./agent.js";
 import { versionName } from "./config.js";
-import { activeJob, addMessage, db, enqueueJob, getSetting, getVideo, updateVideo } from "./db.js";
+import { activeJob, addMessage, db, enqueueJob, getSetting, getVideo, resumeJob, updateVideo } from "./db.js";
 import { assetsDir } from "./library.js";
 import { listSources } from "./sources.js";
 import { programToSource, versionTimeline, wordsAround } from "./timeline.js";
@@ -68,6 +68,17 @@ export async function startEdit(videoId) {
   enqueueJob(video.id, "edit");
   updateVideo(video.id, { stage: "editing", accepted_version: null });
   addMessage(video.id, "system", video.latest_version ? "Отправлено на перемонтаж." : "Отправлено в монтаж.");
+  return getVideo(video.id);
+}
+
+/** Continue an edit paused at the agent's usage limit: the same version, the agent's own session. */
+export function continueEdit(videoId) {
+  const video = getVideo(videoId);
+  if (!video) throw new ActionError(404, "Ролик не найден");
+  const job = activeJob(video.id);
+  if (job?.status !== "paused") throw new ActionError(409, "Монтаж не на паузе");
+  resumeJob(job.id);
+  addMessage(video.id, "system", "Продолжаю монтаж после лимита.");
   return getVideo(video.id);
 }
 

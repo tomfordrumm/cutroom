@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { createWriteStream, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { limitFromEvent, mergeLimit } from "./agent-limit.js";
 import { usageCollector } from "./agent-usage.js";
 import { config } from "./config.js";
 import { engineEnv } from "./engines.js";
@@ -84,19 +85,28 @@ export function normalizeAgentModels(value = {}) {
   return result;
 }
 
-export function commandFor(agent, prompt, cwd, { model = "", effort = "" } = {}) {
+/**
+ * The CLI and its arguments. With `resume` (a session id from an earlier run)
+ * the agent continues that conversation, its context intact, instead of
+ * starting over: after a usage limit it picks up where it stopped.
+ */
+export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume = null } = {}) {
   if (agent === "claude") {
     const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"];
+    if (resume) args.push("--resume", resume);
     if (model) args.push("--model", model);
     if (effort) args.push("--effort", effort);
     return ["claude", args];
   }
   if (agent === "codex") {
     // Codex loads AGENTS.md itself but stops at 32 KB by default; ours is longer and must arrive whole.
-    const args = ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", cwd, "-c", `project_doc_max_bytes=${CODEX_INSTRUCTIONS_BYTES}`];
+    // `exec resume` has no -C: the process runs in the version folder anyway.
+    const args = resume
+      ? ["exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-c", `project_doc_max_bytes=${CODEX_INSTRUCTIONS_BYTES}`]
+      : ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", cwd, "-c", `project_doc_max_bytes=${CODEX_INSTRUCTIONS_BYTES}`];
     if (model) args.push("-m", model);
     if (effort) args.push("-c", `model_reasoning_effort="${effort}"`);
-    return ["codex", [...args, prompt]];
+    return ["codex", [...args, ...(resume ? [resume] : []), prompt]];
   }
   throw new Error(`Unknown agent ${agent}`);
 }
@@ -130,19 +140,23 @@ function describe(agent, event) {
 }
 
 /**
- * Run the agent until it exits. Resolves with { exitCode, model, usage },
+ * Run the agent until it exits. Resolves with { exitCode, model, usage, limit, sessionId },
+ * where limit is set when the subscription's usage limit stopped the run and
+ * sessionId is the conversation to pass as `resume` to continue it,
  * rejects on spawn failure or abort (a cancelled run reports no usage). Every output line is appended to logPath.
  */
-export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", onActivity = () => {} }) {
-  const [command, args] = commandFor(agent, prompt, cwd, { model, effort });
+export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {} }) {
+  const [command, args] = commandFor(agent, prompt, cwd, { model, effort, resume });
   const log = createWriteStream(logPath, { flags: "a" });
-  log.write(`\n=== ${new Date().toISOString()} ${command} model=${model || "default"} effort=${effort || "default"} ===\n`);
+  log.write(`\n=== ${new Date().toISOString()} ${command} model=${model || "default"} effort=${effort || "default"}${resume ? ` resume=${resume}` : ""} ===\n`);
   return new Promise((resolve, reject) => {
     // The clip engines' browser, Python and no-telemetry settings, for the engines' own commands.
     const child = spawn(command, args, { cwd, env: { ...process.env, ...engineEnv(), CI: "1" }, stdio: ["ignore", "pipe", "pipe"] });
     let buffer = "";
     let lastError = "";
     let usedModel = null;
+    let limit = null;
+    let sessionId = resume;
     const usage = usageCollector(agent);
     const onLine = (line) => {
       log.write(`${line}\n`);
@@ -151,6 +165,10 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
         if (event.type === "system" && event.subtype === "init" && event.model) usedModel = event.model;
         if (!usedModel && typeof event.model === "string") usedModel = event.model;
         usage.add(event);
+        limit = mergeLimit(limit, limitFromEvent(agent, event));
+        // Claude Code names its session in every event, Codex once at the start.
+        if (typeof event.session_id === "string") sessionId = event.session_id;
+        if (event.type === "thread.started" && typeof event.thread_id === "string") sessionId = event.thread_id;
         const activity = describe(agent, event);
         if (activity) onActivity(activity);
         if (activity?.startsWith("Ошибка агента")) lastError = activity;
@@ -177,7 +195,7 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
       signal?.removeEventListener("abort", abort);
       log.end();
       if (signal?.aborted) reject(new Error("Отменено"));
-      else resolve({ exitCode: code, lastError, model: usedModel ?? (model || null), usage: usage.result() });
+      else resolve({ exitCode: code, lastError, model: usedModel ?? (model || null), usage: usage.result(), limit, sessionId });
     });
   });
 }

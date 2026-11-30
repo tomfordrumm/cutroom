@@ -13,7 +13,7 @@
 //     build.json     how it was built
 //     out/cut.mp4 (no graphics), out/preview.mp4, out/report.json, out/final.mp4
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, readdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { analyze, createReport } from "@openroughcut/core";
 import { assertSameSource, buildReviewPacket, DECISIONS_FORMAT, sourceFingerprint } from "@openroughcut/core/agent-review.js";
@@ -22,6 +22,7 @@ import { probeMedia } from "@openroughcut/core/media.js";
 import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js";
 import { imagesSnapshot } from "./images.js";
 import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./agent.js";
+import { limitMessage } from "./agent-limit.js";
 import { config, versionName, videoDir } from "./config.js";
 import { addMessage, db, getSetting, getVideo, messageAttachments, now, updateJob, updateVideo } from "./db.js";
 import { buildCut, exists, previewResolution, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
@@ -264,6 +265,35 @@ function illustrationsMarkdown(pack) {
   return lines.join("\n");
 }
 
+/**
+ * The agent ran into its subscription's usage limit. The worker pauses the job
+ * instead of failing it; `resume` is what runEditJob needs to continue: the
+ * version folder, the agent's session and where in its attempts it was.
+ */
+export class LimitPause extends Error {
+  constructor(message, resume) {
+    super(message);
+    this.name = "LimitPause";
+    this.resume = resume;
+  }
+}
+
+/** What the agent is told when its session continues after the limit reset. */
+const RESUME_PROMPT = "Лимит подписки обновился. Продолжи работу с того места, где остановился: задача та же (request.json), файлы в папке — твои, переделывать готовое не нужно.";
+
+// The files an agent writes as its answer; see the folder layout at the top.
+const ANSWER_FILES = ["decisions.json", "overrides.json", "graphics.json", "scenes.json", "reply.md"];
+
+/** Whether the agent wrote any answer file at or after `since` (ms). */
+async function answerWrittenSince(dir, since) {
+  const custom = await readdir(path.join(dir, "custom")).catch(() => []);
+  for (const file of [...ANSWER_FILES, ...custom.map((name) => path.join("custom", name))]) {
+    const info = await stat(path.join(dir, file)).catch(() => null);
+    if (info && info.mtimeMs >= since) return true;
+  }
+  return false;
+}
+
 async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
   const instructions = await readFile(path.join(config.paths.instructions, "AGENTS.md"), "utf8");
   await writeFile(path.join(dir, "AGENTS.md"), instructions);
@@ -396,24 +426,28 @@ export async function runEditJob(job, { signal }) {
   const video = getVideo(job.video_id);
   if (!video) throw new Error("Ролик удалён.");
   const started = Date.now();
+  // A job paused at the usage limit continues in its own folder, not in a new version.
+  const resume = job.resume ? JSON.parse(job.resume) : null;
   const step = (name, message, percent = null) => updateJob(job.id, { step: message ? `${message}` : name, progress: percent });
 
   const sources = await listSources(video.id);
   if (!sources.length) throw new Error("Сначала загрузите исходник.");
   const sourcePath = path.join(videoDir(video.id), "sources", sources[0]);
 
-  const number = (video.latest_version ?? 0) + 1;
+  const number = resume?.version ?? (video.latest_version ?? 0) + 1;
   const name = versionName(number);
   const dir = path.join(videoDir(video.id), "versions", name);
-  // A render the agent's `cutroom cut` left running must not write into the folder being replaced.
-  await stopCutRender(dir);
-  await rm(dir, { recursive: true, force: true });
+  if (!resume) {
+    // A render the agent's `cutroom cut` left running must not write into the folder being replaced.
+    await stopCutRender(dir);
+    await rm(dir, { recursive: true, force: true });
+  }
   await mkdir(path.join(dir, "out"), { recursive: true });
   signal.addEventListener("abort", () => { stopCutRender(dir).catch(() => {}); }, { once: true });
   updateJob(job.id, { version: number });
 
-  // Pending comments belong to this version's request from now on.
-  db.prepare("UPDATE messages SET version = ? WHERE video_id = ? AND role = 'user' AND version IS NULL").run(number, video.id);
+  // Pending comments belong to this version's request from now on; ones left during a pause go to the next.
+  if (!resume) db.prepare("UPDATE messages SET version = ? WHERE video_id = ? AND role = 'user' AND version IS NULL").run(number, video.id);
   const comments = await commentsFor(video.id, number);
 
   const prepared = await prepareAnalysis(video.id, sourcePath, { signal, step });
@@ -424,16 +458,31 @@ export async function runEditJob(job, { signal }) {
   let entries = activeEntries(video.id);
   let { packet, applied } = packetWithDictionary(prepared.packet, entries);
   // Loudness settings, frozen like the dictionary: a final render later sounds like this preview.
-  const context = { sourcePath, analysisDir: prepared.dir, settings, media, fingerprint, dictionary: entries, sound: normalizeSound(getSetting("sound", {})) };
-  await writeJson(path.join(dir, "context.json"), context);
+  let context;
+  if (resume && await exists(path.join(dir, "context.json"))) {
+    // Continuing: the version keeps what it was frozen with, and its folder as the agent left it.
+    context = await readJson(path.join(dir, "context.json"));
+    entries = context.dictionary ?? entries;
+    ({ packet, applied } = packetWithDictionary(prepared.packet, entries));
+  } else {
+    context = { sourcePath, analysisDir: prepared.dir, settings, media, fingerprint, dictionary: entries, sound: normalizeSound(getSetting("sound", {})) };
+    await writeJson(path.join(dir, "context.json"), context);
+  }
 
-  const agent = getSetting("agent", "none");
-  const previous = await previousVersion(video);
-  await inheritPrevious(video, dir);
-  const packInfo = await snapshotPack(await resolvePack(getSetting("pack", DEFAULT_PACK)), dir);
-  const pack = await versionPack(dir);
-  const materials = await materialsFor(video.id);
-  await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
+  // The agent of the paused run: its session belongs to that CLI.
+  const agent = resume?.agent ?? getSetting("agent", "none");
+  let packInfo;
+  if (resume) {
+    const pack = await versionPack(dir);
+    packInfo = pack ? { id: pack.id, name: pack.name, version: pack.version } : null;
+  } else {
+    const previous = await previousVersion(video);
+    await inheritPrevious(video, dir);
+    packInfo = await snapshotPack(await resolvePack(getSetting("pack", DEFAULT_PACK)), dir);
+    const pack = await versionPack(dir);
+    const materials = await materialsFor(video.id);
+    await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
+  }
 
   let answer;
   let agentRun = null;
@@ -452,23 +501,47 @@ export async function runEditJob(job, { signal }) {
     // Both agents load AGENTS.md (CLAUDE.md) into their context themselves: asking
     // to read it made them cat 43 KB again, carried through every later call.
     const basePrompt = "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Инструменты: команда cutroom (cutroom --help).";
-    let prompt = basePrompt;
+    // A resumed session knows the task; a run that never got one starts it as usual.
+    let prompt = !resume ? basePrompt : resume.sessionId ? `${RESUME_PROMPT}\n\n${resume.prompt === basePrompt ? "" : resume.prompt}`.trim() : resume.prompt ?? basePrompt;
     const { model, effort } = normalizeAgentModels(getSetting("agentModels", {}))[agent];
-    agentRun = { model: model || null, effort: effort || null, usedModel: null, usage: null };
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      step("agent", attempt === 1 ? `${AGENT_LABELS[agent]} изучает материал` : `${AGENT_LABELS[agent]} исправляет ответ`);
+    agentRun = { model: model || null, effort: effort || null, usedModel: null, usage: resume?.usage ?? null };
+    // Files the agent wrote before the pause count as its answer too.
+    const agentStarted = resume?.agentStarted ?? Date.now();
+    // Only the run that continues after a pause resumes a session; later attempts start afresh as before.
+    let session = resume?.sessionId ?? null;
+    for (let attempt = resume?.attempt ?? 1; attempt <= 2; attempt++, session = null) {
+      step("agent", session ? `${AGENT_LABELS[agent]} продолжает после лимита` : attempt === 1 ? `${AGENT_LABELS[agent]} изучает материал` : `${AGENT_LABELS[agent]} исправляет ответ`);
       const runStarted = now();
-      const result = await runAgent(agent, {
-        prompt, cwd: dir, logPath, signal, model, effort,
+      const run = (options) => runAgent(agent, {
+        cwd: dir, logPath, signal, model, effort, ...options,
         onActivity: (activity) => step("agent", `${AGENT_LABELS[agent]}: ${activity}`),
       });
+      let result = await run({ prompt, resume: session });
+      // A session the CLI no longer has (signed in again, its files gone): start the attempt afresh in the same folder.
+      if (session && !result.limit && result.exitCode !== 0 && !(result.usage?.outputTokens > 0)) {
+        session = null;
+        if (resume && prompt.startsWith(RESUME_PROMPT)) prompt = basePrompt;
+        result = await run({ prompt, resume: null });
+      }
+      const sessionId = result.sessionId ?? session;
       // Every attempt is paid for, whether or not its answer is used.
       recordRun({ videoId: video.id, version: number, jobId: job.id, attempt, agent, model: result.model, effort, usage: result.usage, exitCode: result.exitCode, startedAt: runStarted });
       agentRun.usage = addUsage(agentRun.usage, result.usage);
       signal.throwIfAborted();
       agentRun.usedModel = result.model ?? agentRun.usedModel;
+      // Out of the subscription's limit: whatever is in the folder is the last version's
+      // answer or half of a new one, and must not pass for this version. Pause, and
+      // let the same session go on once the limit resets.
+      if (result.limit) {
+        const worked = (agentRun.usage?.outputTokens ?? 0) > 0;
+        throw new LimitPause(limitMessage(AGENT_LABELS[agent], result.limit, { worked }), {
+          version: number, agent, sessionId, attempt, prompt, agentStarted, usage: agentRun.usage, limit: result.limit,
+        });
+      }
       try {
-        if (result.exitCode !== 0 && !(await exists(path.join(dir, "decisions.json")))) {
+        // A crash after the answer was written still leaves an answer. The last version's
+        // files are copied in beforehand, so only what the agent wrote in this job counts.
+        if (result.exitCode !== 0 && !(await answerWrittenSince(dir, agentStarted))) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
         answer = await validateVersion(dir, packet, media.duration);
