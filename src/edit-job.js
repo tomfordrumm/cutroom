@@ -13,7 +13,7 @@
 //     build.json     how it was built
 //     out/cut.mp4 (no graphics), out/preview.mp4, out/report.json, out/final.mp4
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { analyze, createReport } from "@openroughcut/core";
 import { assertSameSource, buildReviewPacket, DECISIONS_FORMAT, sourceFingerprint } from "@openroughcut/core/agent-review.js";
@@ -22,7 +22,6 @@ import { probeMedia } from "@openroughcut/core/media.js";
 import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js";
 import { imagesSnapshot } from "./images.js";
 import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./agent.js";
-import { limitMessage } from "./agent-limit.js";
 import { config, versionName, videoDir } from "./config.js";
 import { addMessage, db, getSetting, getVideo, messageAttachments, now, updateJob, updateVideo } from "./db.js";
 import { buildCut, exists, previewResolution, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
@@ -265,19 +264,6 @@ function illustrationsMarkdown(pack) {
   return lines.join("\n");
 }
 
-// The files an agent writes as its answer; see the folder layout at the top.
-const ANSWER_FILES = ["decisions.json", "overrides.json", "graphics.json", "scenes.json", "reply.md"];
-
-/** Whether the agent wrote any answer file at or after `since` (ms). */
-async function answerWrittenSince(dir, since) {
-  const custom = await readdir(path.join(dir, "custom")).catch(() => []);
-  for (const file of [...ANSWER_FILES, ...custom.map((name) => path.join("custom", name))]) {
-    const info = await stat(path.join(dir, file)).catch(() => null);
-    if (info && info.mtimeMs >= since) return true;
-  }
-  return false;
-}
-
 async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
   const instructions = await readFile(path.join(config.paths.instructions, "AGENTS.md"), "utf8");
   await writeFile(path.join(dir, "AGENTS.md"), instructions);
@@ -469,7 +455,6 @@ export async function runEditJob(job, { signal }) {
     let prompt = basePrompt;
     const { model, effort } = normalizeAgentModels(getSetting("agentModels", {}))[agent];
     agentRun = { model: model || null, effort: effort || null, usedModel: null, usage: null };
-    const agentStarted = Date.now();
     for (let attempt = 1; attempt <= 2; attempt++) {
       step("agent", attempt === 1 ? `${AGENT_LABELS[agent]} изучает материал` : `${AGENT_LABELS[agent]} исправляет ответ`);
       const runStarted = now();
@@ -482,13 +467,8 @@ export async function runEditJob(job, { signal }) {
       agentRun.usage = addUsage(agentRun.usage, result.usage);
       signal.throwIfAborted();
       agentRun.usedModel = result.model ?? agentRun.usedModel;
-      // Out of the subscription's limit: whatever is in the folder is the last version's
-      // answer or half of a new one, and must not pass for this version.
-      if (result.limit) throw new Error(limitMessage(AGENT_LABELS[agent], result.limit, { worked: (agentRun.usage?.outputTokens ?? 0) > 0 }));
       try {
-        // A crash after the answer was written still leaves an answer. The last version's
-        // files are copied in beforehand, so only what the agent wrote in this job counts.
-        if (result.exitCode !== 0 && !(await answerWrittenSince(dir, agentStarted))) {
+        if (result.exitCode !== 0 && !(await exists(path.join(dir, "decisions.json")))) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
         answer = await validateVersion(dir, packet, media.duration);
