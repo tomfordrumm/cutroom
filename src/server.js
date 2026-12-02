@@ -68,13 +68,19 @@ function safeName(name) {
   return base;
 }
 
-async function serveFile(req, res, file, { download = false } = {}) {
+/** A video title made safe to save as a file on any OS. */
+function downloadName(title, ext) {
+  const base = String(title ?? "").replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "").slice(0, 150).trim();
+  return (base || "final") + ext;
+}
+
+async function serveFile(req, res, file, { download = false, filename = path.basename(file) } = {}) {
   let info;
   try { info = await stat(file); } catch { throw new HttpError(404, "Файл не найден"); }
   if (!info.isFile()) throw new HttpError(404, "Файл не найден");
   const type = MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
   const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "no-cache" };
-  if (download) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(file))}`;
+  if (download) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   if (range && (range[1] || range[2])) {
     let start = range[1] ? Number(range[1]) : info.size - Number(range[2]);
@@ -625,7 +631,9 @@ route("GET", "/media/videos/:id/versions/:version/:file", async (req, res, { par
   const vdir = path.join(videoDir(video.id), "versions", versionName(Number(params.version)));
   const inOut = path.join(vdir, "out", name);
   const file = (await stat(inOut).catch(() => null)) ? inOut : path.join(vdir, name);
-  await serveFile(req, res, file, { download: query.has("download") });
+  // The final file is saved under the video's own title, not as "final.mp4".
+  const filename = name === "final.mp4" ? downloadName(video.title, ".mp4") : name;
+  await serveFile(req, res, file, { download: query.has("download"), filename });
 });
 route("GET", "/media/videos/:id/sources/:file", async (req, res, { params }) => {
   const video = requireVideo(params.id);
