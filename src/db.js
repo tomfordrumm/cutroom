@@ -66,6 +66,10 @@ for (const [name, type] of [
 const jobColumns = db.prepare("PRAGMA table_info(jobs)").all().map((column) => column.name);
 if (!jobColumns.includes("resume")) db.exec("ALTER TABLE jobs ADD COLUMN resume TEXT");
 
+// An archived video (`archived_at` set) is off the board; it shows under "Архив".
+const videoColumns = db.prepare("PRAGMA table_info(videos)").all().map((column) => column.name);
+if (!videoColumns.includes("archived_at")) db.exec("ALTER TABLE videos ADD COLUMN archived_at TEXT");
+
 export const now = () => new Date().toISOString();
 
 export function getSetting(key, fallback = null) {
@@ -125,6 +129,8 @@ export function pausedJobsDue(at = Date.now()) {
 }
 
 export function enqueueJob(videoId, kind, version = null) {
+  // New work brings an archived video back to the board, where its progress shows.
+  db.prepare("UPDATE videos SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL").run(videoId);
   const result = db.prepare("INSERT INTO jobs (video_id, kind, version, status, created_at) VALUES (?, ?, ?, 'queued', ?)")
     .run(videoId, kind, version, now());
   return Number(result.lastInsertRowid);

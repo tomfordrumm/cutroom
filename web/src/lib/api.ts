@@ -37,6 +37,8 @@ export type Video = {
   stage: Stage
   latest_version: number | null
   accepted_version: number | null
+  /** Set while the video is in the archive, off the board. */
+  archived_at: string | null
   created_at: string
   updated_at: string
   job: Job | null

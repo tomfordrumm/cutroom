@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  ArrowLeft, Check, Download, FileJson, FileVideo, Maximize, MessageSquarePlus, Paperclip, Pause, Play, RotateCcw, ScrollText, Square,
+  Archive, ArchiveRestore, ArrowLeft, Check, Download, FileJson, FileVideo, Maximize, MessageSquarePlus, Paperclip, Pause, Play, RotateCcw, ScrollText, Square,
   Trash2, Upload, Volume2, VolumeX, Wand2, X,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -303,10 +303,11 @@ export default function VideoPage() {
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-1">
-          <Link to="/" className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Ролики</Link>
+          <Link to={data.archived_at ? "/?view=archive" : "/"} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> {data.archived_at ? "Архив" : "Ролики"}</Link>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-semibold tracking-tight">{data.title}</h1>
             <Badge variant="outline" className={STAGE_TONE[data.stage]}>{STAGE_LABEL[data.stage]}</Badge>
+            {data.archived_at && <Badge variant="secondary"><Archive /> В архиве</Badge>}
             {data.usage?.runs > 0 && <span className="text-sm text-muted-foreground"><UsageNote usage={data.usage} label="Ролик" lead={false} /></span>}
           </div>
         </div>
@@ -329,6 +330,7 @@ export default function VideoPage() {
               {data.stage === "accepted" && <Button variant="outline" onClick={() => act("reopen")}><RotateCcw /> Вернуть на доработку</Button>}
             </>
           )}
+          <ArchiveVideo video={data} running={running} />
           <DeleteVideo video={data} running={running} />
         </div>
       </div>
@@ -503,6 +505,48 @@ export default function VideoPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+/**
+ * Takes the video off the board into the archive, or back. An accepted video gets a
+ * labelled button, as that is when it is usually done; any other, an icon.
+ */
+function ArchiveVideo({ video, running }: { video: VideoDetail; running: boolean }) {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const call = async (action: "archive" | "unarchive") => {
+    await post(`/api/videos/${video.id}/${action}`)
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["videos"] }),
+      queryClient.invalidateQueries({ queryKey: ["video", String(video.id)] }),
+    ])
+  }
+  const unarchive = () => call("unarchive").then(() => toast.success("Ролик вернулся на доску")).catch((e: Error) => toast.error(e.message))
+  const archive = async () => {
+    try {
+      await call("archive")
+    } catch (error) {
+      toast.error((error as Error).message)
+      return
+    }
+    navigate("/")
+    toast.success(`«${video.title}» в архиве`, { action: { label: "Вернуть", onClick: () => { unarchive(); navigate(`/video/${video.id}`) } } })
+  }
+
+  if (video.archived_at) return <Button variant="outline" onClick={unarchive}><ArchiveRestore /> Вернуть из архива</Button>
+  if (video.stage === "accepted") return <Button variant="outline" disabled={running} onClick={archive}><Archive /> В архив</Button>
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span>
+          <Button variant="ghost" size="icon" aria-label="В архив" disabled={running} onClick={archive} className="text-muted-foreground">
+            <Archive />
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{running ? "Сначала остановите монтаж" : "В архив: убрать с доски"}</TooltipContent>
+    </Tooltip>
   )
 }
 

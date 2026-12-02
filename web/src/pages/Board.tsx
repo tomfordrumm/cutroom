@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
-import { FileVideo, Plus, Upload } from "lucide-react"
+import { FileVideo, Plus, Search, Upload } from "lucide-react"
 import { useRef, useState } from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { Link, useNavigate, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 import { JobStatus } from "@/components/JobStatus"
 import { MEDIA_ACCEPT } from "@/components/MediaFiles"
@@ -11,9 +11,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import { api, fmtDate, fmtUsage, fmtUsd, isActive, post, STAGES, upload, vname, type Video } from "@/lib/api"
+import { api, fmtDate, fmtUsage, fmtUsd, isActive, post, STAGE_LABEL, STAGES, upload, vname, type Video } from "@/lib/api"
 
 function VideoCard({ video }: { video: Video }) {
   const showJob = isActive(video.job) || (video.job != null && video.job.status === "failed" && video.stage !== "accepted")
@@ -27,8 +28,9 @@ function VideoCard({ video }: { video: Video }) {
       <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         {video.latest_version && <Badge variant="secondary">{vname(video.latest_version)}</Badge>}
         {video.accepted_version && <Badge variant="outline" className="text-emerald-600 dark:text-emerald-400">принята {vname(video.accepted_version)}</Badge>}
+        {video.archived_at && !video.accepted_version && <Badge variant="outline">{STAGE_LABEL[video.stage]}</Badge>}
         {video.usage?.runs > 0 && video.usage.costUsd != null && <span title={`Агент: ${fmtUsage(video.usage)}, по ценам API`}>{fmtUsd(video.usage.costUsd)}</span>}
-        <span className="ml-auto">{fmtDate(video.updated_at)}</span>
+        <span className="ml-auto" title={video.archived_at ? "В архиве с этой даты" : undefined}>{fmtDate(video.archived_at ?? video.updated_at)}</span>
       </div>
       {showJob && <JobStatus job={video.job} className="mt-3" />}
     </Link>
@@ -182,37 +184,80 @@ function NewVideoDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   )
 }
 
+/** Lowercased, ё as е: what the archive search compares. */
+const fold = (text: string) => text.toLocaleLowerCase("ru").replace(/ё/g, "е")
+
+/** Archived videos, newest archived first, found by words of their title or brief. */
+function Archive({ videos }: { videos: Video[] }) {
+  const [query, setQuery] = useState("")
+  const words = fold(query).split(/\s+/).filter(Boolean)
+  const found = videos
+    .filter((v) => { const text = fold(`${v.title} ${v.brief}`); return words.every((word) => text.includes(word)) })
+    .sort((a, b) => (b.archived_at ?? "").localeCompare(a.archived_at ?? ""))
+  return (
+    <div className="grid gap-4">
+      <div className="relative max-w-md">
+        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по названию и брифу" className="pl-8" aria-label="Поиск по архиву" />
+      </div>
+      {found.length ? (
+        <div className="grid grid-cols-1 items-start gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          {found.map((video) => <VideoCard key={video.id} video={video} />)}
+        </div>
+      ) : (
+        <p className="py-8 text-sm text-muted-foreground">
+          {videos.length ? "Ничего не нашлось." : "Архив пуст. Ролик попадает сюда по кнопке «В архив» на его странице."}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export default function BoardPage() {
   const [creating, setCreating] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const view = params.get("view") === "archive" ? "archive" : "board"
   const { data } = useQuery({ queryKey: ["videos"], queryFn: () => api<{ videos: Video[] }>("/api/videos"), refetchInterval: 3000 })
-  const videos = data?.videos ?? []
+  const all = data?.videos ?? []
+  const videos = all.filter((v) => !v.archived_at)
+  const archived = all.filter((v) => v.archived_at)
   return (
     <>
-      <div className="mb-6 flex items-end justify-between gap-4">
-        <h1 className="text-2xl font-semibold tracking-tight">Ролики</h1>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-4">
+          <h1 className="text-2xl font-semibold tracking-tight">Ролики</h1>
+          <Tabs value={view} onValueChange={(next) => setParams(next === "archive" ? { view: "archive" } : {}, { replace: true })}>
+            <TabsList>
+              <TabsTrigger value="board">Доска</TabsTrigger>
+              <TabsTrigger value="archive" className="tabular-nums">Архив{archived.length ? ` · ${archived.length}` : ""}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
         <Button onClick={() => setCreating(true)}>
           <Plus /> Новый ролик
         </Button>
       </div>
-      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {STAGES.map(([stage, label]) => {
-          const items = videos.filter((v) => v.stage === stage)
-          return (
-            <section key={stage} className="min-h-60 rounded-2xl bg-muted/60 p-3">
-              <h2 className="mb-3 flex justify-between px-1 text-sm font-medium text-muted-foreground">
-                {label}
-                <span>{items.length}</span>
-              </h2>
-              <div className="grid gap-2.5">
-                {items.map((video) => <VideoCard key={video.id} video={video} />)}
-                {!items.length && (
-                  <p className="px-1 py-4 text-sm text-muted-foreground">{stage === "draft" ? "Нажмите «Новый ролик» и добавьте запись" : "Пусто"}</p>
-                )}
-              </div>
-            </section>
-          )
-        })}
-      </div>
+      {view === "archive" ? <Archive videos={archived} /> : (
+        <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {STAGES.map(([stage, label]) => {
+            const items = videos.filter((v) => v.stage === stage)
+            return (
+              <section key={stage} className="min-h-60 rounded-2xl bg-muted/60 p-3">
+                <h2 className="mb-3 flex justify-between px-1 text-sm font-medium text-muted-foreground">
+                  {label}
+                  <span>{items.length}</span>
+                </h2>
+                <div className="grid gap-2.5">
+                  {items.map((video) => <VideoCard key={video.id} video={video} />)}
+                  {!items.length && (
+                    <p className="px-1 py-4 text-sm text-muted-foreground">{stage === "draft" ? "Нажмите «Новый ролик» и добавьте запись" : "Пусто"}</p>
+                  )}
+                </div>
+              </section>
+            )
+          })}
+        </div>
+      )}
       <NewVideoDialog open={creating} onOpenChange={setCreating} />
     </>
   )

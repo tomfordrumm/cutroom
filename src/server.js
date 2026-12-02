@@ -606,9 +606,21 @@ route("POST", "/api/videos/:id/accept", async (req, res, { params }) => {
   const { version = video.latest_version } = await readBody(req);
   send(res, 200, videoSummary(acceptVersion(video.id, version)));
 });
+route("POST", "/api/videos/:id/archive", (req, res, { params }) => {
+  const video = requireVideo(params.id);
+  if (activeJob(video.id)) throw new HttpError(409, "Сначала остановите монтаж");
+  if (!video.archived_at) updateVideo(video.id, { archived_at: now() });
+  send(res, 200, videoSummary(getVideo(video.id)));
+});
+route("POST", "/api/videos/:id/unarchive", (req, res, { params }) => {
+  const video = requireVideo(params.id);
+  if (video.archived_at) updateVideo(video.id, { archived_at: null });
+  send(res, 200, videoSummary(getVideo(video.id)));
+});
 route("POST", "/api/videos/:id/reopen", (req, res, { params }) => {
   const video = requireVideo(params.id);
-  updateVideo(video.id, { stage: video.latest_version ? "review" : "draft", accepted_version: null });
+  // Back to work means back on the board.
+  updateVideo(video.id, { stage: video.latest_version ? "review" : "draft", accepted_version: null, archived_at: null });
   send(res, 200, videoSummary(getVideo(video.id)));
 });
 route("GET", "/api/videos/:id/versions/:version/timeline", async (req, res, { params }) => {
