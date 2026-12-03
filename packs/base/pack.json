@@ -2,7 +2,7 @@
   "format": "cutroom-pack-v1",
   "id": "base",
   "name": "Базовый",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "cutroom": 1,
   "description": "Плотный разговорный монтаж для Shorts, Reels и TikTok: крупные субтитры по словам, акценты наездами, четыре стиля графики и библиотека объёмных иллюстраций предметов и людей.",
   "author": "Cutroom",
@@ -25,6 +25,12 @@
     "position": "bottom",
     "wordsPerPage": 3,
     "uppercase": false
+  },
+  "cuts": {
+    "jump": ["flash", "lensZoom", "zoomBlur", "glitch"],
+    "turn": ["whip", "dissolve", "chromaSlide", "morph", "wipe"],
+    "accent": ["iris", "dust", "tiles", "lightLeak"],
+    "accentMax": 2
   },
   "fonts": [
     {

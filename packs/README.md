@@ -48,6 +48,7 @@ my-pack/
     "paper": { "name": "Бумага", "description": "светлый, спокойный", "theme": { "background": "#F3EFE6", "accent": "#E2553A" } }
   },
   "defaultLook": "night",
+  "cuts": { "jump": ["flash", "lensZoom"], "turn": ["whip", "dissolve"], "accent": ["iris"], "accentMax": 1 },
   "replaces": { "title": "HookCard", "captions": "PillCaptions" },
   "fullFrame": ["EndCard"]
 }
@@ -58,6 +59,7 @@ my-pack/
 - `theme` задаёт цвета: `accent`, `accentForeground`, `accent2` (редкий второй акцент), `background`, `deep` (второй план фона), `foreground`, `mute` (вторичный текст), `line` (тонкие линии), `card`, `cardForeground`, а также `radius`, `font`, `displayFont`, `captionFont`.
 - `looks` — именованные стили: у каждого `name`, `description` (агент выбирает по ней) и свой `theme` поверх общего. Агент пишет выбранный в `graphics.json → look`; без него действует `defaultLook`. Набор интерфейса и встроенные элементы берут цвета из стиля.
 - `theme` и `captions` задают умолчания. Агент может переопределить отдельные поля в `graphics.json`, если этого требует бренд автора.
+- `cuts` — палитра переходов на склейках автора по ролям стыка: `jump` — прикрыть джампкат внутри мысли, `turn` — смена мысли или темы, `accent` — редкий яркий поворот. Первый вид в списке — по умолчанию для роли, `accentMax` — сколько акцентных переходов на ролик (по умолчанию 2). Виды — из `instructions/guide/elements.md` (раздел `cuts`). Агент берёт только из палитры; `cutroom gfx check` предупреждает о видах вне её, о лишних акцентах и о повторе подряд. Без `cuts` доступны все виды. Палитра делает ролики одного автора узнаваемыми: сдержанному бренду хватит `flash` и `dissolve`, без `burn` и `hyperspace`.
 - `replaces` подменяет встроенный элемент своим компонентом. Заменить можно `title`, `fullscreen`, `list`, `stat`, `lowerThird`, `callout` и `captions`. Агент продолжает писать `"type": "title"`, а рисует его компонент пакета.
 - `fullFrame` — компоненты, которые закрывают весь кадр. Проверка не считает их ошибкой и не ищет под ними лицо, а субтитры получают `backdrop: "graphic"`.
 - `weight` у переменного шрифта задаётся диапазоном: `"400 900"`.
