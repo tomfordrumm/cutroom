@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { packetWithDictionary } from "./dictionary-text.js";
 import { analyze, applyDecisions, buildPlan, exportPlan } from "@openroughcut/core";
 import { run } from "@openroughcut/core/process.js";
+import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderVideo } from "@openroughcut/core/render-video.js";
 import { storedSilences } from "./silences.js";
 import { measureLoudness } from "./sound.js";
@@ -343,6 +344,27 @@ export async function startCutRender(dir, { fresh }) {
  * The renderer is detached: if a timeout kills this command, the render goes
  * on and the next call waits for it.
  */
+/**
+ * The cut as separate pieces with handles at the preview size (core
+ * renderPieces), for stills that fall inside a transition. Kept in
+ * out/.cut-pieces until the plan or the size changes. Returns the folder.
+ */
+export async function ensureCutPieces(dir, { signal, onProgress = () => {} } = {}) {
+  const { version: { sourcePath, media }, plan } = await buildCut(dir, { render: false, signal });
+  const target = path.join(dir, "out", ".cut-pieces");
+  const stamp = `${target}.json`;
+  const key = hashOf({ keeps: plan.keeps, size: previewResolution(media) });
+  if ((await readJsonOrNull(stamp))?.key === key && (await exists(path.join(target, "manifest.json")))) return target;
+  await rm(stamp, { force: true });
+  onProgress("Куски склейки для кадров перехода", 0);
+  await renderPieces(sourcePath, target, {
+    keeps: plan.keeps, media, projectResolution: previewResolution(media), signal, runCommand: previewRun,
+    onProgress: ({ percent } = {}) => (percent == null ? null : onProgress(`Куски склейки · ${percent}%`, percent)),
+  });
+  await writeJson(stamp, { key });
+  return target;
+}
+
 export async function ensureCutVideo(dir, { signal, onProgress = () => {} } = {}) {
   await ensureRendered(dir, { signal, onProgress, detached: true });
 }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react"
-import { AbsoluteFill, continueRender, delayRender, Easing, interpolate, OffthreadVideo, Sequence, useCurrentFrame } from "remotion"
+import { AbsoluteFill, Audio, continueRender, delayRender, Easing, interpolate, OffthreadVideo, Sequence, useCurrentFrame } from "remotion"
 import { AudioTracks } from "./components/AudioTracks"
 import { BUILTIN } from "./components/builtin"
 import { Captions } from "./components/Captions"
+import { PiecesVideo } from "./components/Pieces"
 import { ThemeContext } from "./kit"
 import { LayoutContext, OverlayContext, safeArea, type Layout, type Zoom } from "./layout"
 import { clamp } from "./motion"
@@ -18,6 +19,8 @@ const CUSTOM: Record<string, React.ComponentType<OverlayProps>> = Object.fromEnt
 
 export const defaultProps: MainProps = {
   videoUrl: null,
+  video: null,
+  audioUrl: null,
   width: 1080,
   height: 1920,
   fps: 30,
@@ -126,7 +129,9 @@ export function Main(p: MainProps) {
       <AbsoluteFill style={{ background: isolate ? "transparent" : "#000", fontFamily: `"${theme.font}", system-ui, sans-serif` }}>
         {!isolate && (
           <AbsoluteFill style={{ transform: `scale(${scale})`, transformOrigin: `${originX * 100}% ${originY * 100}%` }}>
-            {p.videoUrl && <OffthreadVideo src={p.videoUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
+            {p.video
+              ? <PiecesVideo video={p.video} />
+              : p.videoUrl && <OffthreadVideo src={p.videoUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
           </AbsoluteFill>
         )}
         {shown.map((overlay) => (
@@ -138,6 +143,7 @@ export function Main(p: MainProps) {
             </OverlayContext.Provider>
           </Sequence>
         ))}
+        {!isolate && p.video && p.audioUrl ? <Audio src={p.audioUrl} /> : null}
         {!isolate && p.audio?.length ? <AudioTracks tracks={p.audio} words={p.words} fps={p.fps} /> : null}
         {captions && captionArea && (!isolate || isolate.layer === "captions") && (
           <CaptionsComponent words={p.words} settings={captions} theme={theme} u={u} width={p.width} height={p.height} hidden={captionsHidden} box={captionArea} backdrop={backdrop} />

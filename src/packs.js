@@ -1,6 +1,7 @@
 // Taste packs: the look and taste of the edit, on top of the core mechanics.
 //
-//   <pack>/pack.json            manifest: id, version, theme, captions, fonts, replaced built-ins
+//   <pack>/pack.json            manifest: id, version, theme, captions, fonts, replaced built-ins,
+//                               transitions for the author's joins (cuts)
 //   <pack>/instructions/*.md    taste rules for the editing agent (README.md first)
 //   <pack>/components/*.tsx     Remotion components: type "pack" or replacements of built-ins
 //   <pack>/fonts/*              font files listed in pack.json
@@ -18,6 +19,7 @@ import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:f
 import path from "node:path";
 import { promisify } from "node:util";
 import { config } from "./config.js";
+import { readCutPalette } from "./cut-kinds.js";
 import { CAPTIONS_DEFAULTS, validateCaptions, validateTheme } from "./theme.js";
 
 export const PACK_FORMAT = "cutroom-pack-v1";
@@ -150,6 +152,8 @@ export async function readPack(dir) {
     else fullFrame.push(name);
   }
   const { looks, defaultLook } = readLooks(manifest, problems);
+  // Which transitions the author's joins may get, per role (src/cut-kinds.js).
+  const cuts = readCutPalette(manifest.cuts, problems);
   // How generated pictures should look in this pack: a style line for the image generator.
   const imageStyle = manifest.imageStyle === undefined ? "" : String(manifest.imageStyle).trim();
   if (imageStyle.length > 600) problems.push("imageStyle: описание стиля картинок до 600 символов.");
@@ -174,7 +178,7 @@ export async function readPack(dir) {
     author: String(manifest.author ?? ""),
     license: String(manifest.license ?? ""),
     theme, captions, replaces, fonts, components, fullFrame, instructions, examples,
-    looks, defaultLook, illustrations, imageStyle,
+    looks, defaultLook, illustrations, imageStyle, cuts,
     illustrationsInfo: Array.isArray(illustrationSet) ? null : { license: illustrationSet.license, style: illustrationSet.style },
     dir,
   };

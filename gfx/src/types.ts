@@ -1,5 +1,7 @@
 // Input of the Cutroom composition. The worker builds it from graphics.json
 // (times in source seconds) and the version's timeline (program time).
+import type { ShaderKind } from "./library/shader-cuts"
+import type { Direction, TransitionKind } from "./library/transitions"
 
 export type Theme = {
   /** Highlights: active caption word, kicker, bullets, numbers. */
@@ -90,8 +92,33 @@ export type AudioTrack = {
   loop?: boolean
 }
 
+/**
+ * The author's video as separate pieces with handles (core renderPieces):
+ * each piece shows program frames [from, to); `offset` turns a composition
+ * frame into the piece's own frame (frame + offset, before rounding).
+ */
+export type VideoPiece = { url: string; from: number; to: number; offset: number }
+
+/** A transition across the join of pieces `a` and `a + 1`, over composition frames [start, end). */
+export type PieceTransition = {
+  a: number
+  start: number
+  end: number
+  kind: TransitionKind | ShaderKind
+  direction?: Direction
+  blur?: number
+  seed?: number | string
+  x?: number
+  y?: number
+}
+
+export type PiecesVideo = { pieces: VideoPiece[]; transitions: PieceTransition[] }
+
 export type MainProps = {
   videoUrl: string | null
+  /** Pieces instead of the joined video; the sound then comes from `audioUrl`. */
+  video?: PiecesVideo | null
+  audioUrl?: string | null
   width: number
   height: number
   fps: number

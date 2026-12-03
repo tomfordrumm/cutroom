@@ -20,6 +20,9 @@ import { assertSameSource, buildReviewPacket, DECISIONS_FORMAT, sourceFingerprin
 import { LAST_TAKE_DUPLICATE_MODE } from "@openroughcut/core/duplicate-modes.js";
 import { probeMedia } from "@openroughcut/core/media.js";
 import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js";
+import { renderPieces } from "@openroughcut/core/render-pieces.js";
+import { renderAudio } from "@openroughcut/core/render-audio.js";
+import { run } from "@openroughcut/core/process.js";
 import { imagesSnapshot } from "./images.js";
 import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./agent.js";
 import { limitMessage } from "./agent-limit.js";
@@ -193,11 +196,32 @@ function layoutMarkdown(media, faces, pack) {
     pack ? `${pack.name} ${pack.version}: \`pack/instructions/README.md\`. Компоненты пакета: ${pack.components.join(", ") || "нет"}${Object.keys(pack.replaces).length ? `; заменяют встроенные: ${Object.entries(pack.replaces).map(([type, name]) => `${type} → ${name}`).join(", ")}` : ""}.` : "Пакет не подключён: только встроенные элементы и тема по умолчанию.",
     "",
     ...looksMarkdown(pack),
+    ...cutsMarkdown(pack),
     "## Иллюстрации",
     "",
     pack?.illustrations?.length ? `В пакете ${pack.illustrations.length} готовых картинок предметов, людей и эмоций: список — \`illustrations.md\`, листы с id — \`cutroom gfx illustrations\`.` : "В пакете нет готовых иллюстраций: персонажей и предметы не рисуй, показывай интерфейс из набора, материалы автора или типографику.",
     "",
   ].join("\n");
+}
+
+const ROLE_TEXT = {
+  jump: "прикрыть джампкат внутри одной мысли",
+  turn: "смена мысли или темы после вырезанного куска",
+  accent: "редкий яркий поворот",
+};
+
+/** The pack's palette of transitions for the author's joins (pack.json `cuts`). */
+function cutsMarkdown(pack) {
+  const palette = pack?.cuts;
+  const lines = ["## Переходы на стыках", ""];
+  if (!palette) {
+    lines.push("Пакет не задаёт палитру переходов: выбирай вид по роли стыка из `guide/elements.md` (раздел `cuts`), сдержанно.", "");
+    return lines;
+  }
+  lines.push("Палитра пакета: на склейки автора ставь только эти виды, первый в строке — по умолчанию для роли. Роль пиши в `cuts[].role`. Другой вид — только если так просил автор или `taste.md`.", "");
+  for (const role of ["jump", "turn", "accent"]) lines.push(`- \`${role}\` — ${ROLE_TEXT[role]}: ${palette[role].length ? palette[role].map((kind) => `\`${kind}\``).join(", ") : "в этом пакете не ставится"}.`);
+  lines.push(`- Акцентных переходов на ролик — не больше ${palette.accentMax}.`, "");
+  return lines;
 }
 
 function looksMarkdown(pack) {
@@ -605,16 +629,25 @@ export async function runEditJob(job, { signal }) {
   const { plan, analysis, timeline } = cut;
   const previewSize = previewResolution(media);
   let graphicsResult = null;
-  if (await readGraphics(dir)) {
+  const previewGraphics = await readGraphics(dir);
+  if (previewGraphics) {
     step("graphics", "Рендер графики", 0);
-    graphicsResult = await renderGraphicsVideo(dir, {
-      baseVideo: cut.cutPath,
-      outPath: path.join(dir, "out", "preview.mp4"),
-      size: { width: previewSize.width, height: previewSize.height },
-      duration: media.duration,
-      signal,
-      onProgress: (message, percent) => step("graphics", percent == null ? message : `${message} · ${percent}%`, percent),
-    });
+    // Transitions on the joins: the preview, like the final, is drawn from pieces.
+    const split = wantsPieces(previewGraphics)
+      ? await renderSplit(dir, "preview", { sourcePath: cut.version.sourcePath, keeps: plan.keeps, media, size: previewSize, fast: true, signal, onProgress: ({ percent }) => step("graphics", `Куски видео · ${percent}%`, percent) })
+      : null;
+    try {
+      graphicsResult = await renderGraphicsVideo(dir, {
+        baseVideo: split?.baseVideo ?? cut.cutPath,
+        outPath: path.join(dir, "out", "preview.mp4"),
+        size: { width: previewSize.width, height: previewSize.height },
+        duration: media.duration,
+        signal,
+        onProgress: (message, percent) => step("graphics", percent == null ? message : `${message} · ${percent}%`, percent),
+      });
+    } finally {
+      await split?.remove();
+    }
   } else {
     await copyFile(cut.cutPath, path.join(dir, "out", "preview.mp4"));
   }
@@ -743,6 +776,23 @@ async function master(file, settings, voiceLufs, { signal, step = () => {} }) {
   return { settings, voiceLufs, gainDb, outputLufs: output?.lufs ?? null, outputPeak: output?.peak ?? null };
 }
 
+/** graphics.json asks for transitions on the author's joins: the video then goes as pieces with handles. */
+const wantsPieces = (graphics) => (graphics?.cuts ?? []).length > 0;
+
+/**
+ * The author's video as pieces with handles plus the joined voice, under
+ * out/.<name>-pieces and out/.<name>-voice.m4a: what renderGraphicsVideo takes
+ * as `baseVideo`. `fast` is the preview's x264 preset. remove() deletes both.
+ */
+async function renderSplit(dir, name, { sourcePath, keeps, media, size, fast = false, signal, onProgress }) {
+  const pieces = path.join(dir, "out", `.${name}-pieces`);
+  const voice = path.join(dir, "out", `.${name}-voice.m4a`);
+  const runCommand = fast ? (command, args, options) => run(command, args.map((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? "veryfast" : arg)), options) : run;
+  await renderPieces(sourcePath, pieces, { keeps, media, projectResolution: size, signal, onProgress, runCommand });
+  await renderAudio(sourcePath, voice, { keeps: keepsToSeconds(keeps, media.frameRate), media, format: "m4a", processing: { preset: "off" }, signal });
+  return { baseVideo: { pieces, voice }, remove: async () => { await rm(pieces, { recursive: true, force: true }); await unlink(voice).catch(() => {}); } };
+}
+
 /** Final render of an accepted version, from its edit.json: source resolution, or 1080p with graphics. */
 export async function runFinalJob(job, { signal }) {
   const video = getVideo(job.video_id);
@@ -762,12 +812,18 @@ export async function runFinalJob(job, { signal }) {
     // Chromium draws graphics at 1080p; a 4K pass would take many times longer.
     const size = shortSideResolution(media, 1080);
     const basePath = path.join(dir, "out", ".final-base.mp4");
+    let split = null;
     try {
       progress("Рендер финала: склейка", 0);
-      await renderVideo(sourcePath, basePath, { keeps, media, projectResolution: size, signal, onProgress: ({ percent }) => progress("Рендер финала: склейка", percent) });
-      await renderGraphicsVideo(dir, { baseVideo: basePath, outPath: finalPath, size: { width: size.width, height: size.height }, duration: media.duration, signal, onProgress: (message, percent) => progress(`Рендер финала: ${message.toLowerCase()}`, percent) });
+      if (wantsPieces(await readGraphics(dir).catch(() => null))) {
+        split = await renderSplit(dir, "final", { sourcePath, keeps: edit.cut.keeps, media, size, signal, onProgress: ({ percent }) => progress("Рендер финала: куски", percent) });
+      } else {
+        await renderVideo(sourcePath, basePath, { keeps, media, projectResolution: size, signal, onProgress: ({ percent }) => progress("Рендер финала: склейка", percent) });
+      }
+      await renderGraphicsVideo(dir, { baseVideo: split?.baseVideo ?? basePath, outPath: finalPath, size: { width: size.width, height: size.height }, duration: media.duration, signal, onProgress: (message, percent) => progress(`Рендер финала: ${message.toLowerCase()}`, percent) });
     } finally {
       await unlink(basePath).catch(() => {});
+      await split?.remove();
     }
     await finalSound();
     addMessage(video.id, "system", `Финал версии ${versionName(number)} с графикой готов: ${size.width}×${size.height}.`, number);

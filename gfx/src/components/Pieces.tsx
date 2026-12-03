@@ -1,0 +1,56 @@
+// The author's video laid out from separate pieces (core renderPieces). Every
+// piece plays its own program frames; across a join with a transition both
+// pieces play at once, the left one into its tail handle and the right one from
+// its head handle, like a dissolve in an editor. The pieces are silent: the
+// voice is one track (MainProps.audioUrl), so sync never depends on them.
+import { AbsoluteFill, OffthreadVideo, Sequence } from "remotion"
+import { isShaderKind } from "../library/shader-cuts"
+import { Transition } from "../library/transitions"
+import { ShaderCut } from "./ShaderCut"
+import type { PiecesVideo as Video, VideoPiece } from "../types"
+
+const fill = { width: "100%", height: "100%", objectFit: "cover" } as const
+
+/** A piece whose local frame 0 is composition frame `at`. */
+function Clip({ piece, at }: { piece: VideoPiece; at: number }) {
+  return <OffthreadVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} />
+}
+
+export function PiecesVideo({ video }: { video: Video }) {
+  const { pieces, transitions } = video
+  const into = new Map(transitions.map((t) => [t.a + 1, t]))
+  const outOf = new Map(transitions.map((t) => [t.a, t]))
+  return (
+    <AbsoluteFill>
+      {pieces.map((piece, i) => {
+        // Outside the transitions on either side, the piece plays alone.
+        const from = into.get(i)?.end ?? piece.from
+        const to = outOf.get(i)?.start ?? piece.to
+        if (to <= from) return null
+        return (
+          <Sequence key={`p${i}`} from={from} durationInFrames={to - from} layout="none">
+            <AbsoluteFill><Clip piece={piece} at={from} /></AbsoluteFill>
+          </Sequence>
+        )
+      })}
+      {transitions.map((t) => (
+        <Sequence key={`t${t.a}`} from={t.start} durationInFrames={t.end - t.start} layout="none">
+          {isShaderKind(t.kind) ? (
+            <ShaderCut kind={t.kind} a={pieces[t.a]} b={pieces[t.a + 1]} at={t.start} length={t.end - t.start} direction={t.direction} seed={t.seed} x={t.x} y={t.y} />
+          ) : <Transition
+            kind={t.kind}
+            from={<Clip piece={pieces[t.a]} at={t.start} />}
+            to={<Clip piece={pieces[t.a + 1]} at={t.start} />}
+            start={0}
+            end={t.end - t.start}
+            direction={t.direction}
+            blur={t.blur}
+            seed={t.seed}
+            x={t.x}
+            y={t.y}
+          />}
+        </Sequence>
+      ))}
+    </AbsoluteFill>
+  )
+}

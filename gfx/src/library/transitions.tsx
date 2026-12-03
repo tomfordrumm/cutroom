@@ -5,6 +5,7 @@
 import React, { type CSSProperties, type ReactNode } from "react"
 import { AbsoluteFill, Easing, interpolate, random, spring, useCurrentFrame, useVideoConfig } from "remotion"
 import { CLAMP, useStage } from "./common"
+import { MORE_CUTS } from "./transitions-more"
 
 export type Direction = "left" | "right" | "up" | "down"
 export type SceneStyles = { out: CSSProperties; in: CSSProperties }
@@ -25,6 +26,11 @@ export function whipPan(frame: number, start: number, end: number, { direction =
     filter: velocity > 0.01 ? `blur(${velocity * blur * u}px)` : undefined,
   })
   return { out: style(travel * 110 * sign), in: style((travel - 1) * 110 * sign) }
+}
+
+/** The plain cross-dissolve: the new scene fades in over the old one. */
+function dissolve(p: number): SceneStyles {
+  return { out: {}, in: { zIndex: 1, opacity: Easing.inOut(Easing.quad)(p) } }
 }
 
 function zoomBlur(p: number, blur: number): SceneStyles {
@@ -144,7 +150,7 @@ function PaperTear({ p, from, to, seed = 7, edgeColor = "#FFFFFF" }: { p: number
 
 // ---------- the component ---------------------------------------------------------
 
-export type TransitionKind = "whip" | "zoomBlur" | "pushThrough" | "focusPull" | "pageTurn" | "paperTear" | "lightLeak"
+export type TransitionKind = "dissolve" | "whip" | "zoomBlur" | "pushThrough" | "focusPull" | "pageTurn" | "paperTear" | "lightLeak" | keyof typeof MORE_CUTS
 
 export type TransitionProps = {
   kind: TransitionKind
@@ -159,23 +165,34 @@ export type TransitionProps = {
   direction?: Direction
   /** Blur of zoomBlur, pushThrough, focusPull and whip, px at 1080. */
   blur?: number
-  /** paperTear: another seed — another rip. */
+  /** paperTear, glitch, pixelSort, liquid, hyperspace: another seed — another pattern. */
   seed?: number | string
+  /** iris, dots, clockWipe and lensZoom: the point they centre on, 0–1 of the frame. */
+  x?: number
+  y?: number
 }
 
 /**
  * The cut between two scenes of one component, drawn full frame: before `start`
- * only `from`, after `end` only `to`. Lengths: whip 10–14 frames, zoomBlur and
- * focusPull 12–18, pushThrough 16–22, pageTurn 14–20, paperTear 24–36, lightLeak 18–30.
+ * only `from`, after `end` only `to`. Lengths in frames at 30 fps: flash 6–12,
+ * glitch 8–14, dissolve 8–20, whip 10–14, chromaSlide 10–16, wipe 12–20,
+ * zoomBlur and focusPull 12–18, lensZoom 14–20, pageTurn 14–20, pushThrough
+ * 16–22, pixelate, dots, clockWipe and cardFlip 16–24, liquid 18–28, blinds
+ * 18–26, lightLeak 18–30, pixelSort 20–30, iris 24–36, paperTear 24–36,
+ * hyperspace 30–48.
  */
-export function Transition({ kind, from, to, start, end, direction = "left", blur = 16, seed }: TransitionProps) {
+export function Transition({ kind, from, to, start, end, direction = "left", blur = 16, seed, x = 0.5, y = 0.42 }: TransitionProps) {
   const frame = useCurrentFrame()
-  const { u, height, accent, theme } = useStage()
+  const { u, width, height, accent, theme } = useStage()
   // Under both scenes: a cross-fade must not let the video show through.
   const ground = <AbsoluteFill style={{ background: theme.background }} />
   if (frame < start) return <AbsoluteFill>{from}</AbsoluteFill>
   if (frame >= end) return <AbsoluteFill>{to}</AbsoluteFill>
   const p = interpolate(frame, [start, end], [0, 1], CLAMP)
+  if (kind in MORE_CUTS) {
+    const Cut = MORE_CUTS[kind as keyof typeof MORE_CUTS]
+    return <AbsoluteFill>{ground}<Cut p={p} from={from} to={to} o={{ direction, x, y, seed: seed ?? 7, blur, u, width, height, accent, background: theme.background }} /></AbsoluteFill>
+  }
   if (kind === "paperTear") return <AbsoluteFill>{ground}<PaperTear p={p} from={from} to={to} seed={seed} /></AbsoluteFill>
   if (kind === "lightLeak") {
     return (
@@ -185,7 +202,8 @@ export function Transition({ kind, from, to, start, end, direction = "left", blu
       </AbsoluteFill>
     )
   }
-  const s = kind === "whip" ? whipPan(frame, start, end, { direction, blur: blur * 1.5, u })
+  const s = kind === "dissolve" ? dissolve(p)
+    : kind === "whip" ? whipPan(frame, start, end, { direction, blur: blur * 1.5, u })
     : kind === "zoomBlur" ? zoomBlur(p, blur * u)
     : kind === "pushThrough" ? pushThrough(p, blur * u)
     : kind === "focusPull" ? focusPull(p, blur * u)

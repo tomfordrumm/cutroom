@@ -1,7 +1,9 @@
-The components in this folder are adapted from remocn (https://remocn.dev,
-https://github.com/Remocn/remocn): rewritten for Cutroom's theme, its sizes at
-1080 px and vertical frames. Their choreography (timings, easing, springs) and
-the brush and stop-motion helpers come from remocn under the MIT License below.
+The shader transitions burn, dust, tiles, shatter and datamosh in
+shader-cuts.ts are ported from remocn (https://remocn.dev,
+https://github.com/Remocn/remocn): its ember-burn, particle-dissolve, grid-wave,
+displacement and glitch-cut fragment shaders, with their parameters fixed to
+the defaults, centred on a point and drawn over two video frames instead of two
+captured scenes. Used under the MIT License below.
 
 MIT License
 

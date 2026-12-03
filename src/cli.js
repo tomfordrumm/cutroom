@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { buildCut, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
+import { buildCut, ensureCutPieces, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
+import { describeJoins } from "./timeline.js";
 import { prepareGraphics, readGraphics, renderIllustrationsSheet, renderMovesSheet, renderStills, reviewGraphics, weakTransitions } from "./graphics.js";
 import { checkScenes } from "./scenes.js";
 import { checkClip, clipStills, listClips, newClip, refreshLook, renderClip, runInClip } from "./clips.js";
@@ -18,7 +19,7 @@ const HELP = `Инструменты монтажёра Cutroom. Запуска�
                               печатает, что осталось
   cutroom frame <t> [t…]      кадры склейки без графики → frames/frame-<t>.jpg
   cutroom gfx check           проверить graphics.json и показать, где окажется графика
-  cutroom gfx still <t> [t…]  кадры с графикой → frames/gfx-<t>.png
+  cutroom gfx still <t> [t…]  кадры с графикой → frames/gfx-<t>.png (на стыке — с переходом)
   cutroom gfx review          проверить раскладку каждого элемента: лицо, субтитры,
                               безопасная зона площадки → gfx-review.json, лист
                               элементов frames/review-sheet-1.jpg и лист сцен
@@ -99,6 +100,15 @@ async function main([command, sub, ...rest]) {
     const short = (text) => (text.length > 60 ? `${text.slice(0, 59)}…` : text);
     console.log("Что осталось (время склейки ← время исходника, текст — в transcript.md):");
     for (const unit of timeline.units) console.log(`  ${fmt(unit.programStart)}–${fmt(unit.programEnd)} ← ${unit.sourceStart.toFixed(2)}–${unit.sourceEnd.toFixed(2)}  ${unit.id}  ${short(unit.text)}`);
+    const joins = describeJoins(timeline.segments, timeline.units);
+    if (joins.length) {
+      // What each join is, so the agent can decide its transition (graphics.json → cuts, at = a source second of the join).
+      console.log("\nСтыки (время склейки, at для cuts — секунда исходника; роль — подсказка):");
+      for (const j of joins) {
+        const what = j.inside ? `внутри фразы ${j.inside}` : `между ${j.left ?? "началом"} и ${j.right ?? "концом"}${j.dropped ? `, выпало фраз: ${j.dropped}` : ""}`;
+        console.log(`  ${fmt(j.programAt)}  at ${j.sourceEnd.toFixed(2)}  вырезано ${j.removed.toFixed(1)} с, ${what}${j.hint ? ` → ${j.hint}?` : ""}`);
+      }
+    }
     return;
   }
 
@@ -132,6 +142,7 @@ async function main([command, sub, ...rest]) {
       const where = a.type === "music" ? `${fmt(a.programStart)}–${fmt(a.programEnd)} склейки ← ${a.start}–${a.end} исходника, громкость ${raw.volume ?? 1}/${raw.pauseVolume ?? 1} от уровня автора (речь/пауза)` : `${fmt(a.programStart)} склейки ← ${a.at} исходника, громкость ${raw.volume ?? 1} от уровня автора`;
       console.log(`  ${a.id} ${a.type}: ${where}  ${a.file}`);
     }
+    for (const j of prepared.joins) console.log(`  переход ${j.kind}${j.role ? ` (${j.role})` : ""}: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${j.seconds} с; кадр перехода — cutroom gfx still ${j.programAt.toFixed(2)}`);
     for (const warning of prepared.warnings) console.log(`  ! ${warning}`);
     // A clip shorter than its place in the cut ends early and leaves an empty frame.
     const clips = Object.fromEntries((await listClips(dir)).map((c) => [c.name, c]));
@@ -239,12 +250,14 @@ async function main([command, sub, ...rest]) {
     await needCutVideo(dir);
     const times = await programTimes(dir, rest);
     const cut = await readJson(path.join(dir, "out", "cut.json"));
-    const { written, warnings } = await renderStills(dir, times, {
+    const { written, warnings, transitions } = await renderStills(dir, times, {
       duration: version.media.duration,
       size: { width: cut.width, height: cut.height },
+      // A frame inside a transition needs the cut as separate pieces; made once, then kept.
+      pieces: () => ensureCutPieces(dir, { onProgress: progressLine }),
       onProgress: (message) => process.stderr.write(`${message}…\n`),
     });
-    for (const file of written) console.log(path.relative(dir, file));
+    for (const [i, file] of written.entries()) console.log(`${path.relative(dir, file)}${transitions[i] ? `  — переход ${transitions[i]}` : ""}`);
     for (const warning of warnings) console.log(`! ${warning}`);
     return;
   }

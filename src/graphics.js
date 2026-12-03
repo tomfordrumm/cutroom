@@ -15,6 +15,7 @@ import { bundle } from "@remotion/bundler";
 import webpack from "webpack";
 import { makeCancelSignal, openBrowser, renderMedia, renderStill, selectComposition } from "@remotion/renderer";
 import { config } from "./config.js";
+import { CUT_ROLES, CUT_TRANSITIONS, cutWarnings } from "./cut-kinds.js";
 import { exists, readJson, writeJson } from "./cut.js";
 import { facesOnProgram } from "./faces.js";
 import { versionPack } from "./packs.js";
@@ -184,8 +185,97 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
     overlays.push({ id, type: o.type, component: o.type === "custom" || o.type === "pack" ? o.component : undefined, start, end: Math.min(end, duration), props: o.props ?? {} });
   });
   const audio = validateAudio(raw?.audio, { duration, problems, media, ids });
+  const cuts = validateCuts(raw?.cuts, { duration, problems });
   if (problems.length) throw new Error(`graphics.json не прошёл проверку:\n- ${problems.join("\n- ")}`);
-  return { format: GRAPHICS_FORMAT, look, theme, captions, overlays, audio };
+  return { format: GRAPHICS_FORMAT, look, theme, captions, overlays, audio, cuts };
+}
+
+export { CUT_TRANSITIONS };
+const DIRECTIONS = ["left", "right", "up", "down"];
+
+/** graphics.json `cuts`: [{ at, kind, role?, seconds?, direction?, blur?, seed?, x?, y? }], `at` a source second at a join. */
+function validateCuts(list, { duration, problems }) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) { problems.push("cuts должен быть массивом."); return []; }
+  return list.flatMap((c, i) => {
+    const where = `cuts #${i + 1}`;
+    const at = Number(c?.at);
+    if (!Number.isFinite(at) || at < 0 || at > duration) { problems.push(`${where}: at — секунда исходника у стыка (0–${duration.toFixed(2)}).`); return []; }
+    if (!Object.hasOwn(CUT_TRANSITIONS, c?.kind)) { problems.push(`${where}: kind — один из ${Object.keys(CUT_TRANSITIONS).join(", ")}.`); return []; }
+    if (c.role !== undefined && !CUT_ROLES.includes(c.role)) { problems.push(`${where}: role — ${CUT_ROLES.join(", ")}.`); return []; }
+    const seconds = c.seconds === undefined ? CUT_TRANSITIONS[c.kind] : Number(c.seconds);
+    if (!(seconds >= 0.1 && seconds <= 2)) { problems.push(`${where}: seconds — длина перехода, 0,1–2 с.`); return []; }
+    if (c.direction !== undefined && !DIRECTIONS.includes(c.direction)) { problems.push(`${where}: direction — ${DIRECTIONS.join(", ")}.`); return []; }
+    if (c.blur !== undefined && !(Number(c.blur) >= 0 && Number(c.blur) <= 80)) { problems.push(`${where}: blur — 0–80.`); return []; }
+    for (const axis of ["x", "y"]) {
+      if (c[axis] !== undefined && !(Number(c[axis]) >= 0 && Number(c[axis]) <= 1)) { problems.push(`${where}: ${axis} — доля кадра 0–1.`); return []; }
+    }
+    const point = (axis) => (c[axis] === undefined ? undefined : Number(c[axis]));
+    return [{ at, kind: c.kind, role: c.role, seconds, direction: c.direction, blur: c.blur === undefined ? undefined : Number(c.blur), seed: c.seed, x: point("x"), y: point("y") }];
+  });
+}
+
+/** Centre of the author's face near program second `t` as { x, y } of the frame, or {} without one. */
+export function faceAt(faces, t) {
+  let best = null;
+  for (const sample of faces ?? []) if (sample.box && Math.abs(sample.t - t) < 0.6 && (!best || Math.abs(sample.t - t) < Math.abs(best.t - t))) best = sample;
+  if (!best) return {};
+  const [x, y, w, h] = best.box;
+  return { x: Math.round((x + w / 2) * 1000) / 1000, y: Math.round((y + h / 2) * 1000) / 1000 };
+}
+
+/** How far from a join `at` may be and still name it, seconds of source. */
+const JOIN_REACH = 0.5;
+
+/**
+ * The join each cut names: `a` is the segment before it. A join is the end of
+ * one segment and the start of the next; the nearest within JOIN_REACH wins.
+ */
+export function placeCuts(cuts, segments) {
+  const warnings = [];
+  const joins = [];
+  const taken = new Set();
+  for (const cut of cuts ?? []) {
+    let best = null;
+    for (let a = 0; a < segments.length - 1; a++) {
+      const distance = Math.min(Math.abs(cut.at - segments[a].sourceEnd), Math.abs(cut.at - segments[a + 1].sourceStart));
+      if (distance <= JOIN_REACH && (!best || distance < best.distance)) best = { a, distance };
+    }
+    if (!best) { warnings.push(`cuts: у ${cut.at} с исходника нет стыка ближе ${JOIN_REACH} с, переход не показан.`); continue; }
+    if (taken.has(best.a)) { warnings.push(`cuts: на стыке у ${cut.at} с уже есть переход, второй не показан.`); continue; }
+    taken.add(best.a);
+    joins.push({ ...cut, a: best.a, programAt: segments[best.a + 1].programStart });
+  }
+  return { joins: joins.sort((x, y) => x.a - y.a), warnings };
+}
+
+/**
+ * The composition's `video` from a pieces manifest: composition frames per
+ * piece and a window per transition, centred on the join and limited by the
+ * handles and by half of each piece, so windows never overlap.
+ */
+export function piecesVideo(manifest, urls, joins, fps) {
+  const pieces = manifest.pieces.map((p) => ({
+    url: urls[p.file],
+    from: Math.round(p.programStart * fps),
+    to: Math.round(p.programEnd * fps),
+    offset: (p.handleBefore - p.programStart) * fps,
+    head: Math.floor(p.handleBefore * fps + 1e-6),
+    tail: Math.floor(p.handleAfter * fps + 1e-6),
+  }));
+  const transitions = [];
+  const warnings = [];
+  for (const join of joins) {
+    const left = pieces[join.a], right = pieces[join.a + 1];
+    if (!left || !right) continue;
+    const frames = Math.max(2, Math.round(join.seconds * fps));
+    const before = Math.min(Math.floor(frames / 2), right.head, Math.floor((left.to - left.from) / 2));
+    const after = Math.min(frames - Math.floor(frames / 2), left.tail, Math.floor((right.to - right.from) / 2));
+    if (before + after < 2) { warnings.push(`cuts: на стыке ${join.programAt} с склейки нет запаса кадров, переход не показан.`); continue; }
+    if (before + after < frames) warnings.push(`cuts: на стыке ${join.programAt} с склейки переход укорочен до ${before + after} кадров: не хватило запаса или куска.`);
+    transitions.push({ a: join.a, start: right.from - before, end: right.from + after, kind: join.kind, direction: join.direction, blur: join.blur, seed: join.seed, x: join.x, y: join.y });
+  }
+  return { video: { pieces: pieces.map(({ url, from, to, offset }) => ({ url, from, to, offset })), transitions }, warnings };
 }
 
 /** A chat's messages: role, text and when each appears (source seconds inside the element). */
@@ -377,7 +467,14 @@ export async function prepareGraphics(dir, duration) {
   const graphics = validateGraphics(raw, { duration, custom: await customComponents(dir), pack, media });
   const timeline = await readJson(path.join(dir, "timeline.json"));
   const fps = timelineFps(timeline);
-  const { overlays, audio, warnings } = placeGraphics(graphics, timeline, fps);
+  const { overlays, audio, warnings: placing } = placeGraphics(graphics, timeline, fps);
+  const { joins, warnings: joining } = placeCuts(graphics.cuts, timeline.segments);
+  // A full-frame graphic over any part of a transition hides it: scenes often start or end right at a join.
+  const hidden = joins.flatMap((join) => {
+    const cover = overlays.find((o) => isFullFrame(o, pack) && o.programStart < join.programAt + join.seconds / 2 && o.programEnd > join.programAt - join.seconds / 2);
+    return cover ? [`cuts: стык у ${join.at} с закрыт полноэкранным ${cover.id} — переход ${join.kind} не будет виден целиком. Убери его или поставь на открытый стык.`] : [];
+  });
+  const warnings = [...placing, ...joining, ...cutWarnings(joins, pack?.cuts ?? null), ...hidden];
   const mediaFiles = Object.fromEntries(graphicsMediaRefs(graphics).map((ref) => [ref, resolveRef(ref, media).file]));
   const levels = await audioLevels(dir, audio, mediaFiles);
   const faces = facesOnProgram(await readJson(path.join(dir, "faces.json")).catch(() => null), timeline.segments);
@@ -389,8 +486,9 @@ export async function prepareGraphics(dir, duration) {
     })),
     audio: audio.map(({ id, type, file, programStart, programEnd, volume, pauseVolume }) => ({ id, type, file, start: programStart, end: programEnd, volume, pauseVolume })),
     sound: levels,
+    cuts: joins.map(({ at, kind, role, seconds, programAt }) => ({ at, kind, role, seconds, start: programAt })),
   });
-  return { graphics, timeline, fps, overlays, audio, warnings, faces, pack, mediaFiles, sound: levels };
+  return { graphics, timeline, fps, overlays, audio, joins, warnings, faces, pack, mediaFiles, sound: levels };
 }
 
 /**
@@ -424,10 +522,12 @@ function overlayProps(type, props, mediaUrls) {
   return props.file ? { ...props, src: mediaUrls[props.file] } : props;
 }
 
-function inputProps(prepared, { videoUrl, mediaUrls = {}, width, height, isolate = null }) {
+function inputProps(prepared, { videoUrl, video = null, audioUrl = null, mediaUrls = {}, width, height, isolate = null }) {
   const { graphics, timeline, fps, overlays, faces, audio } = prepared;
   return {
     videoUrl,
+    video,
+    audioUrl,
     width,
     height,
     fps,
@@ -442,13 +542,26 @@ function inputProps(prepared, { videoUrl, mediaUrls = {}, width, height, isolate
   };
 }
 
-async function withComposition(dir, prepared, baseVideo, size, onProgress, fn) {
+/**
+ * `base` is the joined video (a path), or { pieces, voice }: a pieces folder
+ * of core renderPieces and the joined sound to play under it (null for stills).
+ */
+async function withComposition(dir, prepared, base, size, onProgress, fn) {
   const serveUrl = await bundleFor(dir, onProgress);
+  const split = typeof base === "string" ? null : base;
+  const manifest = split ? await readJson(path.join(split.pieces, "manifest.json")) : null;
+  if (manifest && manifest.pieces.length !== prepared.timeline.segments.length) throw new Error("Куски видео не совпадают со склейкой: пересоберите их.");
+  const pieceFiles = manifest ? Object.fromEntries(manifest.pieces.map((p) => [`pieces/${p.file}`, path.join(split.pieces, p.file)])) : {};
   // The cut and every file graphics.json uses, under names the renderer can fetch.
-  const server = await serveFiles({ "video.mp4": baseVideo, ...prepared.mediaFiles });
+  const server = await serveFiles({ ...(split ? { ...(split.voice ? { "voice.m4a": split.voice } : {}), ...pieceFiles } : { "video.mp4": base }), ...prepared.mediaFiles });
   try {
-    const { "video.mp4": videoUrl, ...mediaUrls } = server.urls;
-    const props = inputProps(prepared, { videoUrl, mediaUrls, ...size });
+    const { "video.mp4": videoUrl = null, "voice.m4a": audioUrl = null, ...urls } = server.urls;
+    const mediaUrls = Object.fromEntries(Object.entries(urls).filter(([name]) => !Object.hasOwn(pieceFiles, name)));
+    // Without its own point, a cut centres on the author's face at the join.
+    const joins = prepared.joins.map((join) => ({ ...join, ...faceAt(prepared.faces, join.programAt), ...Object.fromEntries(["x", "y"].filter((k) => join[k] !== undefined).map((k) => [k, join[k]])) }));
+    const pieces = manifest ? piecesVideo(manifest, Object.fromEntries(manifest.pieces.map((p) => [p.file, urls[`pieces/${p.file}`]])), joins, prepared.fps) : null;
+    if (pieces) prepared.warnings.push(...pieces.warnings);
+    const props = inputProps(prepared, { videoUrl, video: pieces?.video ?? null, audioUrl, mediaUrls, ...size });
     const composition = await selectComposition({ serveUrl, id: "Cutroom", inputProps: props, logLevel: "error", browserExecutable: BROWSER });
     return await fn({ serveUrl, composition, props });
   } finally {
@@ -456,9 +569,9 @@ async function withComposition(dir, prepared, baseVideo, size, onProgress, fn) {
   }
 }
 
-/** Many stills with one browser. `still(frame, output, isolate)` renders one PNG. */
-async function withStills(dir, prepared, size, onProgress, fn) {
-  return withComposition(dir, prepared, path.join(dir, "out", "cut.mp4"), size, onProgress, async ({ serveUrl, composition, props }) => {
+/** Many stills with one browser. `still(frame, output, isolate)` renders one PNG. Over out/cut.mp4 unless `base` says otherwise. */
+async function withStills(dir, prepared, size, onProgress, fn, base = path.join(dir, "out", "cut.mp4")) {
+  return withComposition(dir, prepared, base, size, onProgress, async ({ serveUrl, composition, props }) => {
     const browser = await openBrowser("chrome", { browserExecutable: BROWSER, logLevel: "error" });
     try {
       // The component receives composition.props, so the layer to isolate goes there too.
@@ -475,12 +588,24 @@ async function withStills(dir, prepared, size, onProgress, fn) {
   });
 }
 
-/** PNG frames at program seconds, over out/cut.mp4. Returns the written paths. */
-export async function renderStills(dir, seconds, { duration, size, onProgress } = {}) {
+/** The kind of the cut whose transition covers program second `t`, or null. */
+export function transitionAt(joins, t) {
+  return joins.find((join) => Math.abs(t - join.programAt) <= join.seconds / 2 + 1e-6)?.kind ?? null;
+}
+
+/**
+ * PNG frames at program seconds, over out/cut.mp4. A frame inside a transition
+ * on a join is drawn over the cut's pieces instead (`pieces()` gives their
+ * folder), so it shows the transition. Returns the written paths and, per
+ * frame, the transition it shows.
+ */
+export async function renderStills(dir, seconds, { duration, size, onProgress, pieces = null } = {}) {
   const prepared = await prepareGraphics(dir, duration);
   if (!prepared) throw new Error("Нет graphics.json.");
   const framesDir = path.join(dir, "frames");
   await mkdir(framesDir, { recursive: true });
+  const transitions = seconds.map((t) => (pieces ? transitionAt(prepared.joins, t) : null));
+  const base = transitions.some(Boolean) ? { pieces: await pieces(), voice: null } : undefined;
   return withStills(dir, prepared, size, onProgress, async ({ still }) => {
     const written = [];
     for (const t of seconds) {
@@ -488,8 +613,8 @@ export async function renderStills(dir, seconds, { duration, size, onProgress } 
       await still(Math.round(t * prepared.fps), output);
       written.push(output);
     }
-    return { written, warnings: prepared.warnings };
-  });
+    return { written, transitions, warnings: prepared.warnings };
+  }, base);
 }
 
 // ---------- layout review ----------------------------------------------------
@@ -741,7 +866,8 @@ export async function renderIllustrationsSheet(dir) {
 }
 
 /** The cut with graphics as MP4. `baseVideo` is the cut at the output size. */
-export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, duration, signal, onProgress = () => {} }) {
+/** `baseVideo` is the joined video, or { pieces, voice } (see withComposition); `frameRange` [first, last] renders a part. */
+export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, duration, frameRange = null, signal, onProgress = () => {} }) {
   const prepared = await prepareGraphics(dir, duration);
   if (!prepared) throw new Error("Нет graphics.json.");
   const partial = path.join(path.dirname(outPath), `.${path.basename(outPath)}.partial.mp4`);
@@ -756,6 +882,7 @@ export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, durat
       crf: 20,
       outputLocation: partial,
       inputProps: props,
+      ...(frameRange ? { frameRange } : {}),
       cancelSignal: cancel.cancelSignal,
       logLevel: "error",
       browserExecutable: BROWSER,

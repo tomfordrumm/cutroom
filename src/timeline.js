@@ -77,6 +77,29 @@ export function placeUnits(units, segments) {
   });
 }
 
+const unitNumber = (id) => (/^u(\d+)$/.exec(id ?? "") ? Number(RegExp.$1) : null);
+
+/**
+ * Every join of the cut, for the agent's choice of transition: where it is,
+ * how much source was cut out, and whether it falls inside one phrase (a jump
+ * cut in one thought) or between phrases, and how many phrases dropped out.
+ * `units` are placed units (placeUnits). `hint` is the usual role: "jump"
+ * inside a phrase, "turn" when phrases or a long stretch dropped out, else null.
+ */
+export function describeJoins(segments, units = []) {
+  return segments.slice(1).map((next, i) => {
+    const before = segments[i];
+    const removed = round(next.sourceStart - before.sourceEnd);
+    const inside = units.find((u) => u.sourceStart < before.sourceEnd - 0.05 && u.sourceEnd > next.sourceStart + 0.05) ?? null;
+    const left = [...units].reverse().find((u) => u.sourceStart < before.sourceEnd) ?? null;
+    const right = units.find((u) => u.sourceEnd > next.sourceStart) ?? null;
+    const [l, r] = [unitNumber(left?.id), unitNumber(right?.id)];
+    const dropped = inside || l === null || r === null ? 0 : Math.max(0, r - l - 1);
+    const hint = inside ? "jump" : dropped > 0 || removed >= 4 ? "turn" : null;
+    return { index: i + 1, programAt: next.programStart, sourceEnd: before.sourceEnd, sourceStart: next.sourceStart, removed, inside: inside?.id ?? null, left: left?.id ?? null, right: right?.id ?? null, dropped, hint };
+  });
+}
+
 async function readOptional(file) {
   try { return await readJson(file); } catch { return null; }
 }
