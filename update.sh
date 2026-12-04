@@ -49,7 +49,16 @@ case "$(env_get COMPOSE_FILE)" in *compose.build.yml*) BUILD=1 ;; esac
 # gets a new id for the very same contents. The running one is read before it loses its tag.
 fingerprint() { docker image inspect -f '{{json .RootFS.Layers}} {{.Created}}' "$1" 2>/dev/null || true; }
 CONTAINER="$(docker compose ps -q app 2>/dev/null | head -1 || true)"
-RUNNING="$([ -n "$CONTAINER" ] && fingerprint "$(docker inspect -f '{{.Image}}' "$CONTAINER")" || true)"
+OLD_IMAGE="$([ -n "$CONTAINER" ] && docker inspect -f '{{.Image}}' "$CONTAINER" || true)"
+RUNNING="$([ -n "$OLD_IMAGE" ] && fingerprint "$OLD_IMAGE" || true)"
+
+# The image the install ran before stays in Docker untagged, about 3.5 GB each update.
+# Removed once the new one answers; a version is pulled again to go back to it.
+remove_old_image() {
+  local new; new="$(docker image inspect -f '{{.Id}}' "${IMAGE:-cutroom:local}" 2>/dev/null || true)"
+  [ -n "$OLD_IMAGE" ] && [ "$OLD_IMAGE" != "$new" ] || return 0
+  if docker image rm "$OLD_IMAGE" >/dev/null 2>&1; then say "Прежний образ удалён, место на диске освобождено"; fi
+}
 
 # ---- get the new image before touching anything ------------------------------
 if [ "$BUILD" = 1 ]; then
@@ -105,6 +114,7 @@ for _ in $(seq 1 60); do
   if docker compose exec -T app curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
     # The new worker resumes the queue itself; this covers a worker that was not recreated.
     say "Готово: $(admin resume | sed -n 's/.*"version":"\([^"]*\)".*/Cutroom \1/p')"
+    remove_old_image
     exit 0
   fi
   sleep 2
