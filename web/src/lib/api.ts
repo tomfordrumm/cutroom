@@ -118,7 +118,25 @@ export type AppState = {
   soundLimits: Record<keyof Sound, [number, number]>
   maxConcurrency: number
   machine: { cpus: number; memoryGb: number; suggested: number }
+  disk: Disk | null
   authRequired: boolean
+}
+
+/** The disk Cutroom's data lives on; `low` under a tenth of it, between 10 and 50 GB. */
+export type Disk = { total: number; free: number; low: boolean }
+export type StorageVideo = {
+  id: number
+  title: string | null
+  stage: Stage | null
+  archived: boolean
+  bytes: number
+  parts: { sources: number; assets: number; versions: number; other: number }
+}
+export type Storage = {
+  disk: Disk | null
+  videos: StorageVideo[]
+  totals: { videos: number; library: number; system: number; cutroom: number }
+  measuredAt: string
 }
 
 export type Sound = { targetLufs: number; sfxDb: number; musicDb: number; musicPauseDb: number }
@@ -244,6 +262,16 @@ export const isActive = (job: Job | null | undefined): job is Job & { status: "q
 /** 1.3067 → "$1,31"; null → "—". */
 export const fmtUsd = (value: number | null | undefined) =>
   value == null ? "—" : `$${value.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+/** 4.1 ГБ, 820 МБ, 12 КБ. */
+export function fmtBytes(bytes: number) {
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"]
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
+  const digits = unit >= 3 && value < 100 ? 1 : 0
+  return `${value.toFixed(digits).replace(".", ",")} ${units[unit]}`
+}
+
 /** 1485920 → "1,5 млн", 84000 → "84 тыс." */
 export function fmtTokens(value: number) {
   if (value >= 1e6) return `${(value / 1e6).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} млн`

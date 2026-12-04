@@ -3,8 +3,10 @@ import { FileVideo, Plus, Search, Upload } from "lucide-react"
 import { useRef, useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
+import { useAppState } from "@/App"
 import { JobStatus } from "@/components/JobStatus"
 import { MEDIA_ACCEPT } from "@/components/MediaFiles"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -14,7 +16,7 @@ import { Progress } from "@/components/ui/progress"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import { api, fmtDate, fmtUsage, fmtUsd, isActive, post, STAGE_LABEL, STAGES, upload, vname, type Video } from "@/lib/api"
+import { api, fmtBytes, fmtDate, fmtUsage, fmtUsd, isActive, post, STAGE_LABEL, STAGES, upload, vname, type Video } from "@/lib/api"
 
 function VideoCard({ video }: { video: Video }) {
   const showJob = isActive(video.job) || (video.job != null && video.job.status === "failed" && video.stage !== "accepted")
@@ -221,8 +223,18 @@ export default function BoardPage() {
   const all = data?.videos ?? []
   const videos = all.filter((v) => !v.archived_at)
   const archived = all.filter((v) => v.archived_at)
+  const { data: state } = useAppState()
+  const disk = state?.disk
   return (
     <>
+      {disk?.low && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertTitle>На сервере осталось {fmtBytes(disk.free)} из {fmtBytes(disk.total)}</AlertTitle>
+          <AlertDescription>
+            <p>Когда место закончится, монтаж и рендер начнут падать. <Link to="/settings/storage" className="font-medium underline underline-offset-4">Посмотрите, какие ролики занимают больше всего</Link>, и удалите ненужные.</p>
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <h1 className="text-2xl font-semibold tracking-tight">Ролики</h1>

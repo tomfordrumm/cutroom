@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowUpCircle, AudioLines, Bell, Bot, Clapperboard, FileArchive, Layers, LogOut, Music, Palette, Volume2, Wallet, type LucideIcon } from "lucide-react"
+import { ArrowUpCircle, AudioLines, Bell, Bot, Clapperboard, FileArchive, HardDrive, Layers, LogOut, Music, Palette, Volume2, Wallet, type LucideIcon } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link, Navigate, NavLink, useParams } from "react-router-dom"
 import { toast } from "sonner"
@@ -14,6 +14,7 @@ import { PackPicker } from "@/components/PackPicker"
 import { QueueSettings } from "@/components/QueueSettings"
 import { SoundSettings } from "@/components/SoundSettings"
 import { SpeechSettings } from "@/components/SpeechSettings"
+import { StorageSettings } from "@/components/StorageSettings"
 import { TelegramSettings } from "@/components/TelegramSettings"
 import { UsageStats } from "@/components/UsageStats"
 import { VersionSettings, versionQuery } from "@/components/VersionSettings"
@@ -34,6 +35,7 @@ const SECTIONS: Section[] = [
   { id: "sound", label: "Звук", icon: Volume2, description: "Громкость голоса, музыки и эффектов.", render: () => <SoundSection /> },
   { id: "speech", label: "Распознавание речи", icon: AudioLines, description: "Расшифровка, субтитры и словарь терминов.", render: () => <SpeechSection /> },
   { id: "queue", label: "Очередь монтажа", icon: Layers, description: "Сколько роликов монтировать одновременно.", render: () => <QueueSection /> },
+  { id: "storage", label: "Место на диске", icon: HardDrive, description: "Сколько свободно на сервере и какие ролики занимают больше всего.", render: () => <StorageSection /> },
   { id: "usage", label: "Расходы", icon: Wallet, description: "Сколько токенов и денег ушло на работу агента.", render: () => <UsageSection /> },
   { id: "notifications", label: "Уведомления", icon: Bell, description: "Сообщения, когда ролик ждёт вас.", render: () => <NotificationsSection /> },
   { id: "diagnostics", label: "Диагностика", icon: FileArchive, description: "Архив с логами агента и правками, чтобы показать разработчику, как идёт монтаж.", render: () => <DiagnosticsSection /> },
@@ -78,6 +80,7 @@ export default function SettingsPage() {
             >
               <Icon className="size-4 shrink-0" />
               {label}
+              {id === "storage" && state?.disk?.low && <span className="size-2 rounded-full bg-destructive" aria-label="мало места" />}
               {id === "updates" && version?.updateAvailable && <span className="size-2 rounded-full bg-primary" aria-label="доступна новая версия" />}
             </NavLink>
           ))}
@@ -201,6 +204,14 @@ function QueueSection() {
   return (
     <Block title="Несколько роликов в монтаже" description="Что делать, когда в монтаж отправлено несколько роликов.">
       <QueueSettings />
+    </Block>
+  )
+}
+
+function StorageSection() {
+  return (
+    <Block title="Диск сервера" description="Ролики, библиотека и сам Cutroom на диске, где хранятся данные.">
+      <StorageSettings />
     </Block>
   )
 }

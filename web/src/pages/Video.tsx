@@ -9,6 +9,7 @@ import { toast } from "sonner"
 import { useAppState } from "@/App"
 import { PickedFiles } from "@/components/CommentFiles"
 import { MEDIA_ACCEPT } from "@/components/MediaFiles"
+import { storageQuery } from "@/components/StorageSettings"
 import { SpokenLine, Timeline } from "@/components/Timeline"
 import { VideoAssets } from "@/components/VideoAssets"
 import { VideoChat } from "@/components/VideoChat"
@@ -22,7 +23,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
-  api, fmtSpan, fmtTime, fmtTokens, fmtUsage, fmtUsd, isActive, patch, post, STAGE_LABEL, upload, vname, type Message, type Range, type Timeline as TimelineData, type Usage, type VideoDetail,
+  api, fmtBytes, fmtSpan, fmtTime, fmtTokens, fmtUsage, fmtUsd, isActive, patch, post, STAGE_LABEL, upload, vname, type Message, type Range, type Timeline as TimelineData, type Usage, type VideoDetail,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -557,6 +558,8 @@ function DeleteVideo({ video, running }: { video: VideoDetail; running: boolean 
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const finals = video.versions.filter((v) => v.files.includes("final.mp4")).length
+  const storage = useQuery({ ...storageQuery, enabled: open })
+  const size = storage.data?.videos.find((v) => v.id === video.id)?.bytes
 
   const remove = async () => {
     setBusy(true)
@@ -565,6 +568,7 @@ function DeleteVideo({ video, running }: { video: VideoDetail; running: boolean 
       // Leave the page first: its query would otherwise refetch a video that is gone.
       navigate("/")
       queryClient.removeQueries({ queryKey: ["video", String(video.id)] })
+      queryClient.removeQueries({ queryKey: ["storage"] })
       await queryClient.invalidateQueries({ queryKey: ["videos"] })
       toast.success(`Ролик «${video.title}» удалён`)
     } catch (error) {
@@ -599,6 +603,7 @@ function DeleteVideo({ video, running }: { video: VideoDetail; running: boolean 
               <li>версии: {video.versions.length}{finals ? `, из них с финальным файлом: ${finals}` : ""}</li>
               <li>чат, правки и слова словаря, добавленные только для этого ролика</li>
             </ul>
+            {size != null && <p>На диске освободится {fmtBytes(size)}.</p>}
             <p className="text-muted-foreground">Библиотека, общий словарь и настройки останутся. Нужный финал скачайте заранее.</p>
           </div>
           <DialogFooter>

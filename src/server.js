@@ -21,6 +21,7 @@ import { enginesSnapshot, installOnetake, installOnetakePro, removeOnetake, setE
 import { assetsDir, builtinSounds, categoryDir, checkUpload, freeName, LIBRARY_CATEGORIES, listAssets, listLibrary, MEDIA_MIME, SOUNDS_DIR } from "./library.js";
 import { isWhisperModel, modelDownloaded, WHISPER_MODELS, whisperModelId } from "./models.js";
 import { listSources } from "./sources.js";
+import { cachedStorage, diskSpace, forgetStorage } from "./storage.js";
 import { versionInfo, VERSION } from "./release.js";
 import { buildDiagnostics, parseVideoIds } from "./diagnostics.js";
 import { attachTerminal } from "./terminal.js";
@@ -199,6 +200,7 @@ function stateSnapshot() {
     soundLimits: SOUND_LIMITS,
     maxConcurrency: MAX_CONCURRENCY,
     machine: machine(),
+    disk: diskSpace(),
     authRequired: Boolean(config.password),
     version: VERSION,
   };
@@ -466,6 +468,10 @@ route("GET", "/api/videos", (req, res) => {
 });
 route("GET", "/api/version", async (req, res, { query }) => send(res, 200, await versionInfo({ refresh: query.get("refresh") === "1" })));
 route("GET", "/api/usage", (req, res) => send(res, 200, usageSummary()));
+route("GET", "/api/storage", async (req, res, { query }) => {
+  const videos = () => new Map(db.prepare("SELECT id, title, stage, archived_at FROM videos").all().map((v) => [v.id, { title: v.title, stage: v.stage, archived: Boolean(v.archived_at) }]));
+  send(res, 200, await cachedStorage(videos, { fresh: query.get("fresh") === "1" }));
+});
 // Logs, agent answers, revisions and failed jobs as one archive; no media, no sign-ins or tokens.
 route("GET", "/api/diagnostics", async (req, res, { query }) => {
   const archive = await buildDiagnostics({ videoIds: parseVideoIds(query.get("videos")) });
@@ -513,6 +519,7 @@ route("DELETE", "/api/videos/:id", async (req, res, { params }) => {
     throw new HttpError(500, `Не удалось удалить файлы ролика: ${error.message}`);
   }
   db.prepare("DELETE FROM videos WHERE id = ?").run(video.id);
+  forgetStorage();
   send(res, 200, { ok: true });
 });
 route("PUT", "/api/videos/:id/sources", async (req, res, { params, query }) => {
