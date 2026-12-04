@@ -801,7 +801,7 @@ export async function runFinalJob(job, { signal }) {
   const edit = await readJson(path.join(dir, "edit.json"));
   const sourcePath = path.join(videoDir(video.id), edit.source.file);
   const media = await probeMedia(sourcePath, { signal });
-  const progress = (message, percent) => updateJob(job.id, { step: percent == null ? message : `${message} · ${percent}%`, progress: percent });
+  const progress = (message, percent = null) => updateJob(job.id, { step: percent == null ? message : `${message} · ${percent}%`, progress: percent });
   const keeps = keepsToSeconds(edit.cut.keeps, media.frameRate);
   const finalPath = path.join(dir, "out", "final.mp4");
   // Same settings and voice measurement as the preview, so the final sounds the same.

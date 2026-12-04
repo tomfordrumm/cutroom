@@ -138,7 +138,8 @@ export function enqueueJob(videoId, kind, version = null) {
 
 export function updateJob(id, fields) {
   const keys = Object.keys(fields);
-  db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).run(...keys.map((k) => fields[k]), id);
+  // SQLite takes null but not undefined: a progress call without a percent must not fail the job.
+  db.prepare(`UPDATE jobs SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).run(...keys.map((k) => fields[k] ?? null), id);
 }
 
 export function getJob(id) {

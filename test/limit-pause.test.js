@@ -63,3 +63,12 @@ test("both agents continue their own session", () => {
   const [, claude] = commandFor("claude", "дальше", "/tmp/v", { resume: "session-1" });
   assert.equal(claude[claude.indexOf("--resume") + 1], "session-1");
 });
+
+test("a progress update without a percent clears it instead of failing the job", () => {
+  const job = enqueueJob(video(), "final");
+  updateJob(job, { step: "Рендер финала: склейка · 100%", progress: 100 });
+  // The final render's "Собираю графику" has no percent: undefined reached SQLite and failed the render.
+  updateJob(job, { step: "Рендер финала: собираю графику", progress: undefined });
+  assert.equal(getJob(job).progress, null);
+  assert.equal(getJob(job).step, "Рендер финала: собираю графику");
+});
