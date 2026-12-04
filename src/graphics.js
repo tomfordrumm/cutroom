@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -43,6 +44,23 @@ const VISION = path.join(config.root, "tools", "vision.py");
 const BROWSER = (() => {
   try { return readFileSync(path.join(config.root, ".browser-path"), "utf8").trim() || undefined; } catch { return undefined; }
 })();
+
+// Left to itself, Remotion gives its compositor's frame cache half the free
+// memory. On a 2-core 8 GB server without swap it grew to 3 GB beside Chrome
+// and the kernel killed it (Compositor quit with signal SIGKILL). The cache and
+// the Chrome tabs are bounded here; CUTROOM_RENDER_* in .env override.
+export function renderLimits({ env = process.env, totalMem = os.totalmem(), cpus = os.availableParallelism() } = {}) {
+  const GB = 1024 ** 3;
+  const number = (name) => {
+    const value = Number(env[name]);
+    return Number.isInteger(value) && value > 0 ? value : null;
+  };
+  const cacheMb = number("CUTROOM_RENDER_CACHE_MB") ?? (totalMem < 12 * GB ? 512 : 1024);
+  // A tab of Chrome with WebGL plus its share of the compositor: about 4 GB each.
+  const concurrency = Math.min(cpus, number("CUTROOM_RENDER_CONCURRENCY") ?? Math.max(1, Math.min(4, Math.floor(cpus / 2), Math.floor(totalMem / (4 * GB)))));
+  return { concurrency, offthreadVideoCacheSizeInBytes: cacheMb * 1024 ** 2 };
+}
+const { concurrency: RENDER_CONCURRENCY, ...COMPOSITOR } = renderLimits();
 
 export async function customComponents(dir) {
   const names = await readdir(path.join(dir, "custom")).catch(() => []);
@@ -562,7 +580,7 @@ async function withComposition(dir, prepared, base, size, onProgress, fn) {
     const pieces = manifest ? piecesVideo(manifest, Object.fromEntries(manifest.pieces.map((p) => [p.file, urls[`pieces/${p.file}`]])), joins, prepared.fps) : null;
     if (pieces) prepared.warnings.push(...pieces.warnings);
     const props = inputProps(prepared, { videoUrl, video: pieces?.video ?? null, audioUrl, mediaUrls, ...size });
-    const composition = await selectComposition({ serveUrl, id: "Cutroom", inputProps: props, logLevel: "error", browserExecutable: BROWSER });
+    const composition = await selectComposition({ serveUrl, id: "Cutroom", inputProps: props, logLevel: "error", browserExecutable: BROWSER, ...COMPOSITOR });
     return await fn({ serveUrl, composition, props });
   } finally {
     await server.close();
@@ -577,7 +595,7 @@ async function withStills(dir, prepared, size, onProgress, fn, base = path.join(
       // The component receives composition.props, so the layer to isolate goes there too.
       const still = (frame, output, isolate = null) => renderStill({
         composition: { ...composition, props: { ...composition.props, isolate } },
-        serveUrl, output, imageFormat: "png", logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser,
+        serveUrl, output, imageFormat: "png", logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR,
         frame: Math.min(composition.durationInFrames - 1, Math.max(0, frame)),
         inputProps: { ...props, isolate },
       });
@@ -831,10 +849,10 @@ export async function renderMovesSheet(dir, { onProgress = () => {} } = {}) {
       let n = 0;
       for (const { name } of MOVES) {
         onProgress(`Движение ${name}`);
-        const composition = await selectComposition({ serveUrl, id: "Moves", inputProps: { move: name }, logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser });
+        const composition = await selectComposition({ serveUrl, id: "Moves", inputProps: { move: name }, logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR });
         for (const frame of GALLERY_FRAMES) {
           n += 1;
-          await renderStill({ composition, serveUrl, frame, inputProps: { move: name }, output: path.join(work, `m-${String(n).padStart(3, "0")}.png`), imageFormat: "png", logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser });
+          await renderStill({ composition, serveUrl, frame, inputProps: { move: name }, output: path.join(work, `m-${String(n).padStart(3, "0")}.png`), imageFormat: "png", logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR });
         }
       }
     } finally {
@@ -886,6 +904,8 @@ export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, durat
       cancelSignal: cancel.cancelSignal,
       logLevel: "error",
       browserExecutable: BROWSER,
+      concurrency: RENDER_CONCURRENCY,
+      ...COMPOSITOR,
       onProgress: ({ progress }) => onProgress("Рендер графики", Math.round(progress * 100)),
     }));
     await rename(partial, outPath);

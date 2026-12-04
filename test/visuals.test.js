@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CARRY_SCORE, placeGraphics, validateGraphics, weakTransitions } from "../src/graphics.js";
+import { CARRY_SCORE, placeGraphics, renderLimits, validateGraphics, weakTransitions } from "../src/graphics.js";
 import { builtinSounds, resolveRef } from "../src/library.js";
 import { imageSize, readPack } from "../src/packs.js";
 import { critiqueProblems, reviewDrawings, reviewScenes } from "../src/scenes.js";
@@ -123,4 +123,15 @@ test("built-in sounds are listed by role and resolve as sounds/<role>/<file>", (
 test("image sizes are read from PNG headers", async () => {
   assert.deepEqual(await imageSize(path.resolve("packs/base/illustrations/robot.png")), { width: 256, height: 256 });
   assert.equal(await imageSize(path.resolve("packs/base/pack.json")), null);
+});
+
+test("the render keeps its frame cache and Chrome tabs within a small server", () => {
+  const GB = 1024 ** 3;
+  const MB = 1024 ** 2;
+  assert.deepEqual(renderLimits({ env: {}, totalMem: 7.7 * GB, cpus: 2 }), { concurrency: 1, offthreadVideoCacheSizeInBytes: 512 * MB });
+  assert.deepEqual(renderLimits({ env: {}, totalMem: 32 * GB, cpus: 16 }), { concurrency: 4, offthreadVideoCacheSizeInBytes: 1024 * MB });
+  assert.deepEqual(renderLimits({ env: {}, totalMem: 16 * GB, cpus: 4 }), { concurrency: 2, offthreadVideoCacheSizeInBytes: 1024 * MB });
+  // The env overrides, but never past the cores Remotion accepts; junk is ignored.
+  assert.deepEqual(renderLimits({ env: { CUTROOM_RENDER_CACHE_MB: "256", CUTROOM_RENDER_CONCURRENCY: "8" }, totalMem: 8 * GB, cpus: 2 }), { concurrency: 2, offthreadVideoCacheSizeInBytes: 256 * MB });
+  assert.deepEqual(renderLimits({ env: { CUTROOM_RENDER_CACHE_MB: "lots", CUTROOM_RENDER_CONCURRENCY: "0" }, totalMem: 8 * GB, cpus: 2 }), { concurrency: 1, offthreadVideoCacheSizeInBytes: 512 * MB });
 });
