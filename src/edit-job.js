@@ -13,7 +13,7 @@
 //     build.json     how it was built
 //     out/cut.mp4 (no graphics), out/preview.mp4, out/report.json, out/final.mp4
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, link, mkdir, readdir, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { analyze, createReport } from "@openroughcut/core";
 import { assertSameSource, buildReviewPacket, DECISIONS_FORMAT, sourceFingerprint } from "@openroughcut/core/agent-review.js";
@@ -393,7 +393,23 @@ async function inheritPrevious(video, dir) {
   // Generated pictures and their record: the limit counts per video, not per version.
   if (await exists(path.join(from, "images"))) await cp(path.join(from, "images"), path.join(dir, "images"), { recursive: true, filter: (file) => !path.basename(file).startsWith(".work-") });
   // Files the previous graphics used stay available even if removed from the library since.
-  if (await exists(path.join(from, "media"))) await cp(path.join(from, "media"), path.join(dir, "media"), { recursive: true });
+  // Hard links: nothing writes into media/ in place (freezeMedia replaces a file), and a
+  // copy here doubled every video and picture of the edit with each new version.
+  if (await exists(path.join(from, "media"))) await linkTree(path.join(from, "media"), path.join(dir, "media"));
+}
+
+/** Copies a folder as hard links to the same files; copies a file where a link fails. */
+export async function linkTree(from, to) {
+  await mkdir(to, { recursive: true });
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    const target = path.join(to, entry.name);
+    if (entry.isDirectory()) await linkTree(source, target);
+    else if (entry.isFile()) {
+      await rm(target, { force: true });
+      try { await link(source, target); } catch { await copyFile(source, target); }
+    } else await cp(source, target, { verbatimSymlinks: true });
+  }
 }
 
 /** Library and this video's materials, as the agent sees them in media.md. */
