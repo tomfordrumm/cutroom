@@ -38,6 +38,7 @@ import { renderVideo } from "@openroughcut/core/render-video.js";
 import { storedSilences } from "./silences.js";
 import { measureLoudness } from "./sound.js";
 import { placeUnits, placeWords, segmentsFromKeeps } from "./timeline.js";
+import { wordCutOverrides } from "./word-cuts.js";
 
 /** Written whole or not at all: other processes (the agent's commands, the worker) read these files. */
 export async function writeJson(file, value) {
@@ -159,7 +160,23 @@ export async function buildCut(dir, { signal, onProgress = () => {}, render = tr
     signal, media, speech: answer.speech,
     dependencies: silences ? { detectSilences: storedSilences(silences.ranges) } : {},
   });
-  const plan = buildPlan(analysis, answer.overrides.map(({ action, start, end }) => ({ action, start, end })));
+  const agentOverrides = answer.overrides.map(({ action, start, end }) => ({ action, start, end }));
+  let plan = buildPlan(analysis, agentOverrides);
+  // Gag pauses and lone fillers (src/word-cuts.js), for versions frozen with them: worked out on what the
+  // plain cut keeps, placed before the agent's overrides so its own keep or remove wins.
+  let wordCuts = null;
+  if (version.wordCuts && plan.keeps.length) {
+    const fps = media.frameRate.numerator / media.frameRate.denominator;
+    wordCuts = wordCutOverrides({
+      transcript: packet.transcript,
+      plainKeeps: plan.keeps.map(({ startFrame, endFrame }) => ({ start: startFrame / fps, end: endFrame / fps })),
+      silences: silences?.ranges ?? null,
+      sounds: (analysis.nonVerbal?.applied ?? []).map(({ start, end }) => ({ start, end })),
+      settings: { ...version.wordCuts, language: settings.language, minimumSilence: settings.minimumSilence },
+      agentOverrides,
+    });
+    if (wordCuts.overrides.length) plan = buildPlan(analysis, [...wordCuts.overrides.map(({ action, start, end }) => ({ action, start, end })), ...agentOverrides]);
+  }
   if (!plan.keeps.length) throw new Error("План монтажа вырезает всю запись.");
 
   const segments = segmentsFromKeeps(plan.keeps, media.frameRate);
@@ -174,7 +191,7 @@ export async function buildCut(dir, { signal, onProgress = () => {}, render = tr
 
   const cutPath = path.join(dir, "out", "cut.mp4");
   const inputs = createHash("sha256").update(JSON.stringify([plan.keeps, media.width, media.height])).digest("hex");
-  const result = { version, answer, analysis, plan, timeline, inputs, key: snapshot.key, cutPath };
+  const result = { version, answer, analysis, plan, wordCuts, timeline, inputs, key: snapshot.key, cutPath };
   let stamp = await readJsonOrNull(stampPath(dir));
   if (render && !(await isFresh(dir, stamp, inputs))) {
     await ensureRendered(dir, { signal, onProgress, detached: false });

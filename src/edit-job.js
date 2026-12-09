@@ -43,6 +43,7 @@ import { recordRun } from "./usage.js";
 import { measureSilences, settleSilences, silencesMarkdown, storedSilences } from "./silences.js";
 import { listSources } from "./sources.js";
 import { ensureWaveform, programRangeToSource, versionTimeline } from "./timeline.js";
+import { WORD_CUTS_VERSION, wordCutsMarkdown } from "./word-cuts.js";
 
 const EDIT_FORMAT = "cutroom-edit-v1";
 
@@ -64,7 +65,13 @@ export function analysisSettings() {
   };
 }
 
-function transcriptMarkdown(packet, sounds = [], silences = null, settings = null) {
+/** Gag pauses and lone fillers (src/word-cuts.js), frozen with a version: `defaults.gagPauses`, `defaults.removeFillers`. */
+export function wordCutsSettings() {
+  const defaults = getSetting("defaults", {});
+  return { version: WORD_CUTS_VERSION, gagPauses: defaults.gagPauses !== false, removeFillers: defaults.removeFillers !== false };
+}
+
+function transcriptMarkdown(packet, sounds = [], silences = null, settings = null, wordCuts = null) {
   const lines = ["# Расшифровка по единицам", "", "id | начало–конец, с | текст | кем вырезано", "---|---|---|---"];
   for (const unit of packet.units) {
     lines.push(`${unit.id} | ${unit.start.toFixed(2)}–${unit.end.toFixed(2)} | ${unit.text.replace(/\|/g, "/")} | ${unit.cutBy ?? ""}`);
@@ -81,6 +88,7 @@ function transcriptMarkdown(packet, sounds = [], silences = null, settings = nul
     lines.push(`- ${sound.start.toFixed(2)}–${sound.end.toFixed(2)} с: ${sound.applied ? "ВЫРЕЗАН" : "оставлен"}${sound.removedText ? `, распознано как «${sound.removedText}»` : ""}`);
   }
   if (settings) lines.push("", ...silencesMarkdown(silences, settings));
+  if (settings && wordCuts) lines.push(...wordCutsMarkdown({ transcript: packet.transcript, silences: silences?.ranges ?? null, sounds, settings: { ...wordCuts, language: settings.language, minimumSilence: settings.minimumSilence } }));
   return `${lines.join("\n")}\n`;
 }
 
@@ -318,13 +326,13 @@ async function answerWrittenSince(dir, since) {
   return false;
 }
 
-async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
+async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
   const instructions = await readFile(path.join(config.paths.instructions, "AGENTS.md"), "utf8");
   await writeFile(path.join(dir, "AGENTS.md"), instructions);
   await writeFile(path.join(dir, "CLAUDE.md"), instructions);
   await writeFile(path.join(dir, "taste.md"), (await readText(path.join(config.paths.taste, "profile.md"))) || "Профиль вкуса пока пуст.\n");
   await writeJson(path.join(dir, "review.json"), packet);
-  await writeFile(path.join(dir, "transcript.md"), transcriptMarkdown(packet, sounds, silences, settings));
+  await writeFile(path.join(dir, "transcript.md"), transcriptMarkdown(packet, sounds, silences, settings, wordCuts));
   if (faces) await writeJson(path.join(dir, "faces.json"), faces);
   await writeFile(path.join(dir, "layout.md"), layoutMarkdown(media, faces, pack));
   await writeFile(path.join(dir, "illustrations.md"), illustrationsMarkdown(pack));
@@ -505,7 +513,7 @@ export async function runEditJob(job, { signal }) {
     entries = context.dictionary ?? entries;
     ({ packet, applied } = packetWithDictionary(prepared.packet, entries));
   } else {
-    context = { sourcePath, analysisDir: prepared.dir, settings, media, fingerprint, dictionary: entries, sound: normalizeSound(getSetting("sound", {})) };
+    context = { sourcePath, analysisDir: prepared.dir, settings, media, fingerprint, dictionary: entries, sound: normalizeSound(getSetting("sound", {})), wordCuts: wordCutsSettings() };
     await writeJson(path.join(dir, "context.json"), context);
   }
 
@@ -521,7 +529,7 @@ export async function runEditJob(job, { signal }) {
     packInfo = await snapshotPack(await resolvePack(getSetting("pack", DEFAULT_PACK)), dir);
     const pack = await versionPack(dir);
     const materials = await materialsFor(video.id);
-    await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
+    await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts: context.wordCuts, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
   }
 
   let answer;
@@ -687,6 +695,8 @@ export async function runEditJob(job, { signal }) {
     cut: {
       decisions: answer.decisions,
       overrides: answer.overrides,
+      // Added by the rules in src/word-cuts.js, before the agent's overrides.
+      wordCuts: cut.wordCuts ? { gags: cut.wordCuts.gags, fillers: cut.wordCuts.fillers } : null,
       keeps: plan.keeps,
       removals: plan.removals.map(({ startFrame, endFrame, reason }) => ({ startFrame, endFrame, reason: reason ?? null })),
     },

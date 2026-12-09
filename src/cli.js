@@ -95,6 +95,12 @@ async function main([command, sub, ...rest]) {
       deferred: "соберут cutroom frame, gfx still и gfx review, когда понадобится",
       stopped: "не рендерится: монтаж отменён",
     }[video];
+    const { wordCuts } = result;
+    if (wordCuts?.gags.length || wordCuts?.fillers.length) {
+      // What the rules of transcript.md → «Паузы-гэги», «Слова-паразиты» did on this cut; the agent's overrides win.
+      for (const g of wordCuts.gags) console.log(`Пауза-гэг ${g.at.toFixed(2)} с (исходник): ${g.gap.toFixed(1)} → ${g.kept.toFixed(1)} с, ${g.why}.`);
+      for (const f of wordCuts.fillers) console.log(`Слово-паразит «${f.word}» ${f.wordStart.toFixed(2)}–${f.wordEnd.toFixed(2)} с вырезано (${f.start.toFixed(2)}–${f.end.toFixed(2)}).`);
+    }
     console.log(`Таймлайн: timeline.json. Видео out/cut.mp4: ${state}.\n`);
     // Text in short: the whole of it is in transcript.md, and every `cut` lands in the agent's context.
     const short = (text) => (text.length > 60 ? `${text.slice(0, 59)}…` : text);
