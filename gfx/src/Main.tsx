@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { AbsoluteFill, Audio, continueRender, delayRender, OffthreadVideo, Sequence, useCurrentFrame } from "remotion"
 import { AudioTracks } from "./components/AudioTracks"
+import { workflowTrails, type Trail } from "./components/workflowMotion"
 import { BUILTIN } from "./components/builtin"
 import { Captions } from "./components/Captions"
 import { PiecesVideo } from "./components/Pieces"
@@ -81,7 +82,7 @@ function captionsBox(settings: CaptionsSettings, p: MainProps, u: number): Box {
   return { x: safe.left, y: centre - h / 2, w: p.width - safe.left - safe.right, h }
 }
 
-function OverlayView({ overlay, previous, ...rest }: { overlay: PlacedOverlay; previous?: PlacedOverlay } & Omit<OverlayProps, "props">) {
+function OverlayView({ overlay, trail, ...rest }: { overlay: PlacedOverlay; trail?: Trail } & Omit<OverlayProps, "props">) {
   const replaced = PACK.replaces[overlay.type]
   const Component = overlay.type === "custom"
     ? CUSTOM[overlay.component ?? ""]
@@ -89,7 +90,7 @@ function OverlayView({ overlay, previous, ...rest }: { overlay: PlacedOverlay; p
       ? PACK_COMPONENTS[overlay.component ?? ""]
       : (replaced && PACK_COMPONENTS[replaced]) || BUILTIN[overlay.type]
   if (!Component) throw new Error(`Unknown overlay ${overlay.type}${overlay.component ? `/${overlay.component}` : ""}`)
-  return <Component props={previous ? { ...overlay.props, previous: previous.props } : overlay.props} {...rest} />
+  return <Component props={trail ? { ...overlay.props, trail } : overlay.props} {...rest} />
 }
 
 /** Same rule as the worker (graphics.js isFullFrame). */
@@ -123,6 +124,7 @@ export function Main(p: MainProps) {
   const zooms = useMemo(() => p.overlays.filter((o) => o.type === "zoom"), [p.overlays])
   const framing = useMemo(() => p.framing ?? [], [p.framing])
   const layers = p.overlays.filter((o) => o.type !== "zoom")
+  const trails = useMemo(() => workflowTrails(p.overlays), [p.overlays])
   const captions = p.captions && p.captions.style !== "off" ? p.captions : null
   const captionArea = useMemo(() => (captions ? captionsBox(captions, p, u) : null), [captions, p, u])
   const layout: Layout = useMemo(() => ({
@@ -163,8 +165,7 @@ export function Main(p: MainProps) {
           <Sequence key={overlay.id} from={overlay.from} durationInFrames={Math.max(1, overlay.to - overlay.from)} layout="none">
             <OverlayContext.Provider value={{ id: overlay.id, from: overlay.from, to: overlay.to }}>
               <AbsoluteFill>
-                <OverlayView overlay={overlay} previous={overlay.type === "workflow"
-                  ? layers.find(o => o.type === "workflow" && o.to === overlay.from) : undefined} theme={theme} u={u} width={p.width} height={p.height} />
+                <OverlayView overlay={overlay} trail={trails.get(overlay.id)} theme={theme} u={u} width={p.width} height={p.height} />
               </AbsoluteFill>
             </OverlayContext.Provider>
           </Sequence>

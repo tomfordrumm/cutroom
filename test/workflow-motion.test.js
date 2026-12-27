@@ -1,0 +1,67 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { workflowTrails, joinState, disclosure, sameSelection } from "../gfx/src/components/workflowMotion.ts"
+
+const steps = ["brief","connect","filter","save","document","open","reply","send"]
+const fixture = () => steps.map((step,i)=>({
+  id:step, type:"workflow", from:i*60, to:(i+1)*60, props:{step, title:"Example",
+    ...({
+      connect:{items:["A","B"]},
+      filter:{items:["Not now","Request, with details"],sources:["A","B"]},
+      save:{items:["Request","Another"],sources:["B","A"]},
+      document:{text:"page.html"},
+      open:{body:"Post",sources:["B","A"]},
+      reply:{body:"Post",text:"Answer"},
+      send:{body:"Post",text:"Answer"},
+    }[step] ?? {})}
+}))
+
+test("workflow continuity is determined by adjacent actions, not layer order or caption overlays",()=>{
+  const layers=fixture().reverse()
+  layers.push({id:"sub",type:"custom",from:120,to:220,props:{}})
+  const trails=workflowTrails(layers)
+  assert.equal(trails.get("connect").instruction,true)
+  for(const id of ["filter","save","document"]) assert.deepEqual(trails.get(id).tools,["A","B"])
+  assert.equal(trails.get("open").file,"page.html")
+  for(const id of ["reply","send"]){
+    assert.equal(trails.get(id).file,"page.html")
+    assert.equal(trails.get(id).source,"B")
+  }
+  assert.equal(layers[0].id,"send")
+})
+
+test("a gap, a fresh brief or an unrelated message drops inherited workflow state",()=>{
+  const layers=fixture()
+  layers[1].to--
+  layers[6].props.body="Other post"
+  layers.push({...layers[0],id:"restart",from:480,to:540})
+  const trails=workflowTrails(layers)
+  assert.equal(trails.get("filter"),undefined)
+  assert.equal(trails.get("save").tools,undefined)
+  assert.equal(trails.get("reply").source,undefined)
+  assert.equal(trails.get("send").file,undefined)
+  assert.equal(trails.get("restart"),undefined)
+})
+
+test("workflow never composites outgoing and incoming copy or a list over a post",()=>{
+  const [,,filter,save]=fixture()
+  for (const fps of [24,30,60]) for (const length of [4,23,125,287]) {
+    for(let i=0;i<length;i++){
+      const state=joinState(save.props,filter.props,i/fps,(length-1)/fps)
+      assert.ok(state.enter===0 || state.exit===1)
+      const open=disclosure(i/(length-1))
+      assert.equal(open.rows*open.body,0)
+    }
+  }
+  assert.deepEqual(disclosure(1),{rows:0,body:1})
+})
+
+test("lift the selected result only if subject and source match, keep a continuous reply",()=>{
+  const [,,filter,save,,open,reply,send]=fixture().map(o=>o.props)
+  assert.ok(sameSelection(filter,save))
+  assert.ok(!sameSelection(filter,{...save,sources:["A","B"]}))
+  assert.ok(!sameSelection(filter,{...save,items:["New","Other"]}))
+  assert.equal(joinState(reply,open,0,2).enter,1)
+  assert.equal(joinState(send,reply,0,2).enter,1)
+  assert.equal(joinState({...send,text:"Other"},reply,0,2).enter,0)
+})
