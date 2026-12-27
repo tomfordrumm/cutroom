@@ -7,23 +7,29 @@
   vision.py sheet OUT COLS IMG:LABEL ...   contact sheet of pictures with labels under them
 """
 import json
+import os
 import sys
+import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 
 
 def faces(model, width, height, fps):
-    detector = cv2.FaceDetectorYN.create(model, "", (width, height), 0.6, 0.3, 20)
+    # A detector per worker on one thread each: OpenCV's own threads mostly wait for each other on small frames.
+    cv2.setNumThreads(1)
+    workers = max(1, min(4, (os.cpu_count() or 2) - 1))
+    local = threading.local()
     size = width * height * 3
     stream = sys.stdin.buffer
-    index = 0
-    while True:
-        data = stream.read(size)
-        if len(data) < size:
-            break
+
+    def find(data):
+        if not hasattr(local, "detector"):
+            local.detector = cv2.FaceDetectorYN.create(model, "", (width, height), 0.6, 0.3, 20)
         frame = np.frombuffer(data, dtype=np.uint8).reshape((height, width, 3))
-        _, found = detector.detect(frame)
+        _, found = local.detector.detect(frame)
         boxes = []
         if found is not None:
             for row in found:
@@ -34,9 +40,28 @@ def faces(model, width, height, fps):
                     continue
                 boxes.append([round(x0 / width, 4), round(y0 / height, 4), round((x1 - x0) / width, 4), round((y1 - y0) / height, 4), round(float(row[14]), 3)])
         boxes.sort(key=lambda b: b[2] * b[3], reverse=True)
-        sys.stdout.write(json.dumps({"t": round(index / fps, 3), "faces": boxes}) + "\n")
+        return boxes
+
+    # Results leave in the order of the frames; only a few frames are held at a time.
+    index = 0
+    waiting = deque()
+
+    def write():
+        nonlocal index
+        sys.stdout.write(json.dumps({"t": round(index / fps, 3), "faces": waiting.popleft().result()}) + "\n")
+        sys.stdout.flush()
         index += 1
-    sys.stdout.flush()
+
+    with ThreadPoolExecutor(workers) as pool:
+        while True:
+            data = stream.read(size)
+            if len(data) < size:
+                break
+            waiting.append(pool.submit(find, data))
+            if len(waiting) >= workers * 3:
+                write()
+        while waiting:
+            write()
 
 
 def bbox(files):

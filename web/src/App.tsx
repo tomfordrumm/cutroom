@@ -1,14 +1,29 @@
 import { useQuery } from "@tanstack/react-query"
 import { Scissors } from "lucide-react"
+import { lazy, Suspense, useEffect } from "react"
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom"
 import { Badge } from "@/components/ui/badge"
 import { api, type AppState } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import BoardPage from "@/pages/Board"
 import LoginPage from "@/pages/Login"
-import OnboardingPage from "@/pages/Onboarding"
-import SettingsPage from "@/pages/Settings"
-import VideoPage from "@/pages/Video"
+
+// The board opens first; the player, the chat and the terminal load on their own.
+const pages = {
+  video: () => import("@/pages/Video"),
+  settings: () => import("@/pages/Settings"),
+  onboarding: () => import("@/pages/Onboarding"),
+}
+/** After an update the old parts are gone from the server: a tab left open takes the new interface when it needs one. */
+const orReload = <T,>(load: () => Promise<T>) => () => load().catch((error: unknown) => {
+  if (Date.now() - Number(sessionStorage.getItem("reloadedAt") ?? 0) < 60_000) throw error
+  sessionStorage.setItem("reloadedAt", String(Date.now()))
+  location.reload()
+  return new Promise<T>(() => {})
+})
+const VideoPage = lazy(orReload(pages.video))
+const SettingsPage = lazy(orReload(pages.settings))
+const OnboardingPage = lazy(orReload(pages.onboarding))
 
 export function useAppState() {
   return useQuery({ queryKey: ["state"], queryFn: () => api<AppState>("/api/state"), refetchInterval: 5000 })
@@ -62,6 +77,13 @@ export default function App() {
     enabled: !!authenticated,
   })
 
+  // With the first page drawn, fetch the others: opening them later does not wait for the network.
+  useEffect(() => {
+    if (!authenticated) return
+    const timer = setTimeout(() => { for (const page of [pages.video, pages.settings]) page().catch(() => {}) }, 1500)
+    return () => clearTimeout(timer)
+  }, [authenticated])
+
   if (location.pathname === "/login") return <LoginPage />
   if (session.isLoading) return null
   if (!authenticated) return <Navigate to="/login" replace />
@@ -73,13 +95,15 @@ export default function App() {
     <div className="min-h-svh bg-background">
       <TopBar state={state.data} />
       <main className="mx-auto max-w-[1600px] px-4 py-6 md:px-6">
-        <Routes>
-          <Route path="/" element={<BoardPage />} />
-          <Route path="/video/:id" element={<VideoPage />} />
-          <Route path="/settings/:tab?" element={<SettingsPage />} />
-          <Route path="/onboarding/:step" element={<OnboardingPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={null}>
+          <Routes>
+            <Route path="/" element={<BoardPage />} />
+            <Route path="/video/:id" element={<VideoPage />} />
+            <Route path="/settings/:tab?" element={<SettingsPage />} />
+            <Route path="/onboarding/:step" element={<OnboardingPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   )

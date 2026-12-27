@@ -11,6 +11,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { copyFile, link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { config, videoDir } from "./config.js";
@@ -96,6 +97,7 @@ async function probe(file, kind) {
   }
 }
 
+const PROBES = Math.max(2, Math.min(8, os.availableParallelism()));
 /** Files of one folder with kind, size, duration and dimensions. */
 export async function listFolder(dir) {
   const names = (await readdir(dir).catch(() => [])).filter((name) => !name.startsWith(".") && mediaKind(name)).sort((a, b) => a.localeCompare(b, "ru"));
@@ -103,25 +105,34 @@ export async function listFolder(dir) {
   const cache = JSON.parse(await readFile(indexFile, "utf8").catch(() => "{}"));
   const next = {};
   let changed = false;
-  const files = [];
-  for (const name of names) {
-    const info = await stat(path.join(dir, name)).catch(() => null);
-    if (!info?.isFile()) continue;
-    const kind = mediaKind(name);
-    const key = `2:${info.size}:${Math.round(info.mtimeMs)}`;
-    let meta = cache[name]?.key === key ? cache[name].meta : null;
-    if (!meta) { meta = await probe(path.join(dir, name), kind); changed = true; }
+  const found = new Array(names.length);
+  // A new library is probed a few files at a time: ffprobe mostly waits for the disk.
+  let at = 0;
+  const lane = async () => {
+    for (let i; (i = at++) < names.length;) {
+      const name = names[i];
+      const info = await stat(path.join(dir, name)).catch(() => null);
+      if (!info?.isFile()) continue;
+      const kind = mediaKind(name);
+      const key = `2:${info.size}:${Math.round(info.mtimeMs)}`;
+      let meta = cache[name]?.key === key ? cache[name].meta : null;
+      if (!meta) { meta = await probe(path.join(dir, name), kind); changed = true; }
+      found[i] = { name, kind, size: info.size, key, meta };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PROBES, names.length) }, lane));
+  const files = found.filter(Boolean).map(({ name, kind, size, key, meta }) => {
     next[name] = { key, meta };
-    files.push({ name, kind, size: info.size, ...meta });
-  }
+    return { name, kind, size, ...meta };
+  });
   if (changed || Object.keys(cache).length !== Object.keys(next).length) await writeFile(indexFile, JSON.stringify(next)).catch(() => {});
   return files;
 }
 
 export async function listLibrary() {
-  const result = {};
-  for (const category of Object.keys(LIBRARY_CATEGORIES)) result[category] = await listFolder(categoryDir(category));
-  return result;
+  const categories = Object.keys(LIBRARY_CATEGORIES);
+  const lists = await Promise.all(categories.map((category) => listFolder(categoryDir(category))));
+  return Object.fromEntries(categories.map((category, i) => [category, lists[i]]));
 }
 
 export const listAssets = (videoId) => listFolder(assetsDir(videoId));

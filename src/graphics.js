@@ -50,7 +50,7 @@ const BROWSER = (() => {
 // memory. On a 2-core 8 GB server without swap it grew to 3 GB beside Chrome
 // and the kernel killed it (Compositor quit with signal SIGKILL). The cache and
 // the Chrome tabs are bounded here; CUTROOM_RENDER_* in .env override.
-export function renderLimits({ env = process.env, totalMem = os.totalmem(), cpus = os.availableParallelism() } = {}) {
+export function renderLimits({ env = process.env, totalMem = os.totalmem(), cpus = os.availableParallelism(), jobs = 1 } = {}) {
   const GB = 1024 ** 3;
   const number = (name) => {
     const value = Number(env[name]);
@@ -59,27 +59,26 @@ export function renderLimits({ env = process.env, totalMem = os.totalmem(), cpus
   const cacheMb = number("CUTROOM_RENDER_CACHE_MB") ?? (totalMem < 12 * GB ? 512 : 1024);
   // A tab of Chrome with its share of the compositor: well under 1 GB as measured (three tabs over a 4K
   // clip took 2 GB in all), counted as 2 GB with room for WebGL and the app beside it. More than four
-  // tabs is slower: they wait for the same compositor.
-  const concurrency = Math.min(cpus, number("CUTROOM_RENDER_CONCURRENCY") ?? Math.max(1, Math.min(4, Math.floor(cpus / 2), Math.floor(totalMem / (2 * GB)))));
+  // tabs is slower: they wait for the same compositor. Edits that may run at once share the memory.
+  const tabs = Math.max(Math.floor(totalMem / (4 * GB)), Math.floor(totalMem / (2 * GB * jobs)));
+  const concurrency = Math.min(cpus, number("CUTROOM_RENDER_CONCURRENCY") ?? Math.max(1, Math.min(4, Math.floor(cpus / 2), tabs)));
   return { concurrency, offthreadVideoCacheSizeInBytes: cacheMb * 1024 ** 2 };
 }
-const { concurrency: RENDER_CONCURRENCY, ...COMPOSITOR } = renderLimits();
+const { concurrency: _tabs, ...COMPOSITOR } = renderLimits();
+void _tabs;
+/** Tabs for one render, by the queue setting as it is now. */
+async function renderTabs() {
+  let jobs = 1;
+  try {
+    const [{ getSetting }, { jobConcurrency }] = await Promise.all([import("./db.js"), import("./queue.js")]);
+    jobs = jobConcurrency(getSetting("jobConcurrency"));
+  } catch { /* no database here: this render is alone */ }
+  return renderLimits({ jobs }).concurrency;
+}
 
 // Loaded when something is drawn: most commands only read and check files.
 const renderer = () => import("@remotion/renderer");
 const require = createRequire(import.meta.url);
-/** Rspack builds the same bundle several times faster; webpack is for a platform without its binary. */
-async function bundler() {
-  const { bundle } = await import("@remotion/bundler");
-  try {
-    const { ProvidePlugin } = require("@rspack/core");
-    return { ProvidePlugin, run: (options, override) => bundle({ ...options, rspack: true, rspackOverride: override }) };
-  } catch {
-    const { ProvidePlugin } = require("webpack");
-    return { ProvidePlugin, run: (options, override) => bundle({ ...options, webpackOverride: override }) };
-  }
-}
-
 export async function customComponents(dir) {
   const names = await readdir(path.join(dir, "custom")).catch(() => []);
   return names.filter((name) => /^[A-Za-z][\w-]*\.tsx$/.test(name)).map((name) => name.replace(/\.tsx$/, ""));
@@ -462,8 +461,10 @@ async function bundleFor(dir, onProgress = () => {}) {
   await cp(TEMPLATE_SRC, srcDir, { recursive: true });
   for (const name of custom) await cp(path.join(dir, "custom", `${name}.tsx`), path.join(srcDir, "custom", `${name}.tsx`));
   await writePackSource(srcDir, pack);
-  const { ProvidePlugin, run } = await bundler();
-  await run({ entryPoint: path.join(srcDir, "index.tsx"), outDir: bundleDir, rootDir: gfxDir, enableCaching: false }, (defaults) => ({
+  // Rspack comes with Remotion's bundler and builds the same bundle several times faster than its webpack.
+  const { bundle } = await import("@remotion/bundler");
+  const { ProvidePlugin } = require("@rspack/core");
+  await bundle({ entryPoint: path.join(srcDir, "index.tsx"), outDir: bundleDir, rootDir: gfxDir, enableCaching: false, rspack: true, rspackOverride: (defaults) => ({
     ...defaults,
     // JSX compiles to React.createElement: components work without importing React themselves.
     plugins: [...(defaults.plugins ?? []), new ProvidePlugin({ React: "react" })],
@@ -472,7 +473,7 @@ async function bundleFor(dir, onProgress = () => {}) {
       alias: { ...(defaults.resolve?.alias ?? {}), cutroom$: path.join(srcDir, "api.ts") },
       modules: [...(defaults.resolve?.modules ?? ["node_modules"]), NODE_MODULES],
     },
-  }));
+  }) });
   await writeFile(stampFile, key);
   return bundleDir;
 }
@@ -664,7 +665,7 @@ async function renderShots(dir, prepared, size, shots, { onProgress = () => {}, 
       let told = 0;
       await renderFrames({
         composition, serveUrl, inputProps: props, frames: list.map((_, i) => i), outputDir: null, imageFormat: "png", muted: true, logLevel: "error",
-        browserExecutable: BROWSER, puppeteerInstance: await opening, concurrency: Math.min(RENDER_CONCURRENCY, list.length), ...COMPOSITOR,
+        browserExecutable: BROWSER, puppeteerInstance: await opening, concurrency: Math.min(await renderTabs(), list.length), ...COMPOSITOR,
         onStart: () => {},
         onFrameUpdate: (done) => {
           const quarter = Math.floor((done / list.length) * 4);
@@ -959,7 +960,7 @@ export async function renderMovesSheet(dir, { onProgress = () => {} } = {}) {
       const composition = await selectComposition({ ...common, id: "MovesSheet" });
       const writes = [];
       await renderFrames({
-        ...common, composition, outputDir: null, imageFormat: "png", muted: true, concurrency: RENDER_CONCURRENCY, onStart: () => {}, onFrameUpdate: () => {},
+        ...common, composition, outputDir: null, imageFormat: "png", muted: true, concurrency: await renderTabs(), onStart: () => {}, onFrameUpdate: () => {},
         onFrameBuffer: (buffer, i) => { writes.push(writeFile(path.join(work, `m-${String(i + 1).padStart(3, "0")}.png`), buffer)); },
       });
       await Promise.all(writes);
@@ -998,6 +999,7 @@ export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, durat
   if (!prepared) throw new Error("Нет graphics.json.");
   const partial = path.join(path.dirname(outPath), `.${path.basename(outPath)}.partial.mp4`);
   const { makeCancelSignal, renderMedia } = await renderer();
+  const concurrency = await renderTabs();
   const cancel = makeCancelSignal();
   const abort = () => cancel.cancel();
   signal?.addEventListener("abort", abort, { once: true });
@@ -1013,7 +1015,7 @@ export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, durat
       cancelSignal: cancel.cancelSignal,
       logLevel: "error",
       browserExecutable: BROWSER,
-      concurrency: RENDER_CONCURRENCY,
+      concurrency,
       ...COMPOSITOR,
       onProgress: ({ progress }) => onProgress("Рендер графики", Math.round(progress * 100)),
     }));

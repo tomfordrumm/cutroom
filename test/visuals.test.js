@@ -131,6 +131,10 @@ test("the render keeps its frame cache and Chrome tabs within a small server", (
   assert.deepEqual(renderLimits({ env: {}, totalMem: 7.7 * GB, cpus: 2 }), { concurrency: 1, offthreadVideoCacheSizeInBytes: 512 * MB });
   assert.deepEqual(renderLimits({ env: {}, totalMem: 32 * GB, cpus: 16 }), { concurrency: 4, offthreadVideoCacheSizeInBytes: 1024 * MB });
   assert.deepEqual(renderLimits({ env: {}, totalMem: 16 * GB, cpus: 4 }), { concurrency: 2, offthreadVideoCacheSizeInBytes: 1024 * MB });
+  // Edits running at once share the memory, so together they take no more than one alone.
+  assert.equal(renderLimits({ env: {}, totalMem: 16 * GB, cpus: 16, jobs: 1 }).concurrency, 4);
+  assert.equal(renderLimits({ env: {}, totalMem: 8 * GB, cpus: 10, jobs: 2 }).concurrency, 2);
+  assert.equal(renderLimits({ env: {}, totalMem: 8 * GB, cpus: 10, jobs: 4 }).concurrency, 2);
   // The env overrides, but never past the cores Remotion accepts; junk is ignored.
   assert.deepEqual(renderLimits({ env: { CUTROOM_RENDER_CACHE_MB: "256", CUTROOM_RENDER_CONCURRENCY: "8" }, totalMem: 8 * GB, cpus: 2 }), { concurrency: 2, offthreadVideoCacheSizeInBytes: 256 * MB });
   assert.deepEqual(renderLimits({ env: { CUTROOM_RENDER_CACHE_MB: "lots", CUTROOM_RENDER_CONCURRENCY: "0" }, totalMem: 8 * GB, cpus: 2 }), { concurrency: 1, offthreadVideoCacheSizeInBytes: 512 * MB });

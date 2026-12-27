@@ -28,7 +28,7 @@ import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./age
 import { limitMessage } from "./agent-limit.js";
 import { config, versionName, videoDir } from "./config.js";
 import { addMessage, db, getSetting, getVideo, messageAttachments, now, updateJob, updateVideo } from "./db.js";
-import { buildCut, exists, previewResolution, previewRun, previewSource, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
+import { buildCut, exists, previewResolution, previewRun, previewSource, readRecording, baseRun, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
 import { detectFaces, facesSummary } from "./faces.js";
 import { customComponents, graphicsMediaRefs, readGraphics, renderGraphicsVideo, reviewGraphics, safeArea, validateGraphics, weakTransitions } from "./graphics.js";
 import { assetsDir, freezeMedia, listAssets, listLibrary, mediaMarkdown, versionVideoId } from "./library.js";
@@ -41,6 +41,7 @@ import { ensureDirection, SCENES_FORMAT } from "./direction.js";
 import { checkScenes, critiqueProblems, readScenes } from "./scenes.js";
 import { enginesSnapshot, engineGuide, HYPERFRAMES } from "./engines.js";
 import { ingestRemember } from "./proposals.js";
+import { jobConcurrency, whisperThreads } from "./queue.js";
 import { recordRun } from "./usage.js";
 import { measureSilences, settleSilences, silencesMarkdown, storedSilences } from "./silences.js";
 import { listSources } from "./sources.js";
@@ -132,13 +133,14 @@ async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
   facesReady.catch(() => {});
   try {
     const prompt = whisperPrompt(activeEntries(videoId));
+    const threads = whisperThreads({ set: config.whisperThreads, jobs: jobConcurrency(getSetting("jobConcurrency")) });
     const asrStarted = Date.now();
     // Whisper hears exactly what it heard before adaptive pauses: nothing is lost before it transcribes.
     const heard = await analyze(sourcePath, settings, {
       signal,
       media,
       models,
-      whisper: { prompt, threads: config.whisperThreads },
+      whisper: { prompt, threads },
       dependencies: { detectSilences: storedSilences(measured.fixed) },
       onProgress: ({ message, percent }) => step("analyze", message, percent),
     });
@@ -174,7 +176,7 @@ async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
     listening = false;
     step("faces", "Ищу лицо в кадре");
     const faces = await facesReady;
-    const asr = { model, prompt, threads: config.whisperThreads, seconds: Math.round((Date.now() - asrStarted) / 1000) };
+    const asr = { model, prompt, threads, seconds: Math.round((Date.now() - asrStarted) / 1000) };
     await writeJson(path.join(dir, "asr.json"), asr);
     await writeJson(packetPath, packet);
     return { dir, packet, media, sounds, silences, faces, fingerprint, settings, asr, reused: false };
@@ -845,7 +847,7 @@ const wantsPieces = (graphics) => (graphics?.cuts ?? []).some((cut) => cut?.kind
 async function renderSplit(dir, name, { sourcePath, picture = null, keeps, media, size, fast = false, signal, onProgress }) {
   const pieces = path.join(dir, "out", `.${name}-pieces`);
   const voice = path.join(dir, "out", `.${name}-voice.m4a`);
-  await renderPieces(picture ?? sourcePath, pieces, { keeps, media, projectResolution: size, signal, onProgress, runCommand: fast ? previewRun : run });
+  await renderPieces(picture ?? sourcePath, pieces, { keeps, media, projectResolution: size, signal, onProgress, runCommand: fast ? previewRun : baseRun });
   await renderAudio(sourcePath, voice, { keeps: keepsToSeconds(keeps, media.frameRate), media, format: "m4a", processing: { preset: "off" }, signal });
   return { baseVideo: { pieces, voice }, remove: async () => { await rm(pieces, { recursive: true, force: true }); await unlink(voice).catch(() => {}); } };
 }
@@ -875,7 +877,7 @@ export async function runFinalJob(job, { signal }) {
       if (wantsPieces(await readGraphics(dir).catch(() => null))) {
         split = await renderSplit(dir, "final", { sourcePath, keeps: edit.cut.keeps, media, size, signal, onProgress: ({ percent }) => progress("Рендер финала: куски", percent) });
       } else {
-        await renderVideo(sourcePath, basePath, { keeps, media, projectResolution: size, signal, onProgress: ({ percent }) => progress("Рендер финала: склейка", percent) });
+        await renderVideo(sourcePath, basePath, { keeps, media, projectResolution: size, signal, runCommand: readRecording(baseRun), onProgress: ({ percent }) => progress("Рендер финала: склейка", percent) });
       }
       await renderGraphicsVideo(dir, { baseVideo: split?.baseVideo ?? basePath, outPath: finalPath, size: { width: size.width, height: size.height }, duration: media.duration, signal, onProgress: (message, percent) => progress(`Рендер финала: ${message.toLowerCase()}`, percent) });
     } finally {
@@ -887,7 +889,7 @@ export async function runFinalJob(job, { signal }) {
     return;
   }
   progress("Рендер финала", 0);
-  await renderVideo(sourcePath, finalPath, { keeps, media, projectResolution: { width: media.width, height: media.height }, signal, onProgress: ({ percent }) => progress("Рендер финала", percent) });
+  await renderVideo(sourcePath, finalPath, { keeps, media, projectResolution: { width: media.width, height: media.height }, signal, runCommand: readRecording(), onProgress: ({ percent }) => progress("Рендер финала", percent) });
   await finalSound();
   addMessage(video.id, "system", `Финальный файл версии ${versionName(number)} готов в полном разрешении.`, number);
 }

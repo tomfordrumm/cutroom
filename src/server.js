@@ -24,6 +24,7 @@ import { listSources } from "./sources.js";
 import { cachedStorage, diskSpace, forgetStorage } from "./storage.js";
 import { versionInfo, VERSION } from "./release.js";
 import { buildDiagnostics, parseVideoIds } from "./diagnostics.js";
+import { compressedFile, fileTag, jsonAnswer, matches } from "./http-cache.js";
 import { attachTerminal } from "./terminal.js";
 import { ensureWaveform, versionTimeline } from "./timeline.js";
 import { acceptVersion, addComment, continueEdit, startEdit } from "./video-actions.js";
@@ -48,6 +49,13 @@ function send(res, status, body, headers = {}) {
   const payload = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, { "content-type": typeof body === "object" && !Buffer.isBuffer(body) ? MIME[".json"] : MIME[".txt"], ...headers });
   res.end(payload);
+}
+
+/** The answer to a GET the interface repeats: nothing is sent when it has not changed. */
+async function sendJson(req, res, body) {
+  const answer = await jsonAnswer(req.headers, JSON.stringify(body));
+  res.writeHead(answer.status, { ...(answer.body === null ? {} : { "content-type": MIME[".json"], "content-length": Buffer.byteLength(answer.body) }), ...answer.headers });
+  res.end(req.method === "HEAD" ? undefined : answer.body ?? undefined);
 }
 
 async function readBody(req, limit = 1_000_000) {
@@ -75,14 +83,17 @@ function downloadName(title, ext) {
   return (base || "final") + ext;
 }
 
-async function serveFile(req, res, file, { download = false, filename = path.basename(file) } = {}) {
+async function serveFile(req, res, file, { download = false, filename = path.basename(file), forever = false, compress = false } = {}) {
   let info;
   try { info = await stat(file); } catch { throw new HttpError(404, "Файл не найден"); }
   if (!info.isFile()) throw new HttpError(404, "Файл не найден");
   const type = MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
-  const headers = { "content-type": type, "accept-ranges": "bytes", "cache-control": "no-cache" };
+  const headers = { "content-type": type, "accept-ranges": "bytes", etag: fileTag(info), "cache-control": forever ? "public, max-age=31536000, immutable" : "no-cache" };
   if (download) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
-  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  if (matches(req.headers["if-none-match"], headers.etag)) { res.writeHead(304, { etag: headers.etag, "cache-control": headers["cache-control"] }); res.end(); return; }
+  // A part of a file that has changed since would not fit the parts the browser already has.
+  const changed = req.headers["if-range"] && req.headers["if-range"] !== headers.etag;
+  const range = changed ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   if (range && (range[1] || range[2])) {
     let start = range[1] ? Number(range[1]) : info.size - Number(range[2]);
     let end = range[1] && range[2] ? Number(range[2]) : info.size - 1;
@@ -92,6 +103,15 @@ async function serveFile(req, res, file, { download = false, filename = path.bas
     if (req.method === "HEAD") return res.end();
     await pipeline(createReadStream(file, { start, end }), res).catch(() => {});
     return;
+  }
+  if (compress) {
+    headers.vary = "accept-encoding";
+    const packed = await compressedFile(file, info, req.headers["accept-encoding"]);
+    if (packed) {
+      res.writeHead(200, { ...headers, "accept-ranges": "none", "content-encoding": packed.encoding, "content-length": packed.body.length });
+      res.end(req.method === "HEAD" ? undefined : packed.body);
+      return;
+    }
   }
   res.writeHead(200, { ...headers, "content-length": info.size });
   if (req.method === "HEAD") return res.end();
@@ -145,15 +165,13 @@ async function versionsOf(videoId) {
   const dir = path.join(videoDir(videoId), "versions");
   const usage = videoUsage(videoId);
   const names = (await readdir(dir).catch(() => [])).filter((name) => /^v\d{3}$/.test(name)).sort();
-  const result = [];
-  for (const name of names) {
+  const versions = await Promise.all(names.map(async (name) => {
     const vdir = path.join(dir, name);
     const read = async (file) => { try { return JSON.parse(await readFile(path.join(vdir, file), "utf8")); } catch { return null; } };
     const edit = await read("edit.json");
-    if (!edit) continue;
-    const build = await read("build.json");
-    const outputs = await readdir(path.join(vdir, "out")).catch(() => []);
-    result.push({
+    if (!edit) return null;
+    const [build, outputs] = await Promise.all([read("build.json"), readdir(path.join(vdir, "out")).catch(() => [])]);
+    return {
       number: Number(name.slice(1)),
       name,
       createdAt: edit.createdAt,
@@ -166,9 +184,9 @@ async function versionsOf(videoId) {
       previewSize: build?.preview?.width ? { width: build.preview.width, height: build.preview.height } : null,
       files: outputs.filter((file) => !file.startsWith(".")),
       usage: usage.versions[Number(name.slice(1))] ?? null,
-    });
-  }
-  return result;
+    };
+  }));
+  return versions.filter(Boolean);
 }
 
 function videoSummary(video, usage = null) {
@@ -240,7 +258,7 @@ const route = (method, pattern, handler, { open = false } = {}) => {
 
 route("GET", "/healthz", (req, res) => send(res, 200, { ok: true }), { open: true });
 
-route("GET", "/api/session", (req, res) => send(res, 200, { authenticated: isAuthenticated(req), authRequired: Boolean(config.password) }), { open: true });
+route("GET", "/api/session", (req, res) => sendJson(req, res, { authenticated: isAuthenticated(req), authRequired: Boolean(config.password) }), { open: true });
 route("POST", "/api/login", async (req, res) => {
   const { password } = await readBody(req);
   if (!config.password || passwordMatches(password)) return send(res, 200, { ok: true }, { "set-cookie": sessionCookie(req) });
@@ -249,7 +267,7 @@ route("POST", "/api/login", async (req, res) => {
 }, { open: true });
 route("POST", "/api/logout", (req, res) => send(res, 200, { ok: true }, { "set-cookie": "cutroom=; Path=/; Max-Age=0" }));
 
-route("GET", "/api/state", (req, res) => send(res, 200, stateSnapshot()));
+route("GET", "/api/state", (req, res) => sendJson(req, res, stateSnapshot()));
 
 route("PUT", "/api/settings", async (req, res) => {
   const body = await readBody(req);
@@ -306,7 +324,7 @@ const telegram = async (action) => {
   return telegramSnapshot();
 };
 
-route("GET", "/api/telegram", (req, res) => send(res, 200, telegramSnapshot()));
+route("GET", "/api/telegram", (req, res) => sendJson(req, res, telegramSnapshot()));
 route("POST", "/api/telegram/token", async (req, res) => {
   const { token, publicUrl } = await readBody(req);
   send(res, 200, await telegram(async () => {
@@ -324,10 +342,10 @@ route("PUT", "/api/telegram", async (req, res) => {
 route("DELETE", "/api/telegram", (req, res) => { disconnectTelegram(); send(res, 200, telegramSnapshot()); });
 
 async function packsSnapshot() {
-  const active = (await resolvePack(getSetting("pack", DEFAULT_PACK)))?.id ?? null;
-  return { active, packs: (await listPacks()).map(packSummary) };
+  const packs = await listPacks();
+  return { active: (await resolvePack(getSetting("pack", DEFAULT_PACK), packs))?.id ?? null, packs: packs.map(packSummary) };
 }
-route("GET", "/api/packs", async (req, res) => send(res, 200, await packsSnapshot()));
+route("GET", "/api/packs", async (req, res) => sendJson(req, res, await packsSnapshot()));
 route("PUT", "/api/packs/upload", async (req, res) => {
   const dir = path.join(config.data, "packs", ".uploads");
   const file = await receiveUpload(req, dir, `${Date.now()}.zip`);
@@ -347,7 +365,7 @@ route("DELETE", "/api/packs/:id", async (req, res, { params }) => {
 });
 
 // Clip engines: HyperFrames ships in the image, onetake is installed by the author after reading its licence.
-route("GET", "/api/images", async (req, res) => send(res, 200, imagesSnapshot()));
+route("GET", "/api/images", async (req, res) => sendJson(req, res, imagesSnapshot()));
 route("PUT", "/api/images", async (req, res) => {
   const body = await readBody(req);
   try { send(res, 200, setImageSettings({ enabled: body.enabled, limit: body.limit })); } catch (error) { throw new HttpError(400, error.message); }
@@ -356,7 +374,7 @@ route("GET", "/api/agents/:agent/models", async (req, res, { params }) => {
   if (!(params.agent in EFFORTS)) throw new HttpError(404, "Неизвестный агент");
   send(res, 200, await agentModels(params.agent));
 });
-route("GET", "/api/engines", async (req, res) => send(res, 200, enginesSnapshot()));
+route("GET", "/api/engines", async (req, res) => sendJson(req, res, enginesSnapshot()));
 route("PUT", "/api/engines/:id", async (req, res, { params }) => {
   const body = await readBody(req);
   try { setEngineEnabled(params.id, body.enabled === true); } catch (error) { throw new HttpError(400, error.message); }
@@ -395,7 +413,7 @@ const dictionaryFields = (body) => ({
   videoId: body.videoId === undefined ? undefined : body.videoId == null ? null : requireVideo(body.videoId).id,
   status: body.status,
 });
-route("GET", "/api/dictionary", async (req, res) => send(res, 200, await dictionarySnapshot()));
+route("GET", "/api/dictionary", async (req, res) => sendJson(req, res, await dictionarySnapshot()));
 route("POST", "/api/dictionary", async (req, res) => {
   const body = await readBody(req);
   const fields = dictionaryFields(body);
@@ -426,7 +444,7 @@ const libraryCategory = (id) => {
   if (!LIBRARY_CATEGORIES[id]) throw new HttpError(404, "Нет такого раздела библиотеки");
   return id;
 };
-route("GET", "/api/library", async (req, res) => send(res, 200, await librarySnapshot()));
+route("GET", "/api/library", async (req, res) => sendJson(req, res, await librarySnapshot()));
 route("PUT", "/api/library/:category", async (req, res, { params, query }) => {
   const category = libraryCategory(params.category);
   const name = safeName(query.get("name"));
@@ -449,7 +467,7 @@ route("GET", "/media/library/:category/:file", async (req, res, { params }) => {
   await serveFile(req, res, path.join(categoryDir(libraryCategory(params.category)), safeName(decodeURIComponent(params.file))));
 });
 
-route("GET", "/api/taste", async (req, res) => send(res, 200, await tasteSnapshot()));
+route("GET", "/api/taste", async (req, res) => sendJson(req, res, await tasteSnapshot()));
 route("PUT", "/api/taste", async (req, res) => {
   const body = await readBody(req);
   await mkdir(config.paths.taste, { recursive: true });
@@ -470,13 +488,13 @@ route("PUT", "/api/taste/refs", async (req, res, { query }) => {
 route("GET", "/api/videos", (req, res) => {
   const usage = usageByVideo();
   const videos = db.prepare("SELECT * FROM videos ORDER BY updated_at DESC").all().map((video) => videoSummary(video, usage.get(video.id) ?? videoUsage(video.id).total));
-  send(res, 200, { videos });
+  return sendJson(req, res, { videos });
 });
-route("GET", "/api/version", async (req, res, { query }) => send(res, 200, await versionInfo({ refresh: query.get("refresh") === "1" })));
-route("GET", "/api/usage", (req, res) => send(res, 200, usageSummary()));
+route("GET", "/api/version", async (req, res, { query }) => sendJson(req, res, await versionInfo({ refresh: query.get("refresh") === "1" })));
+route("GET", "/api/usage", (req, res) => sendJson(req, res, usageSummary()));
 route("GET", "/api/storage", async (req, res, { query }) => {
   const videos = () => new Map(db.prepare("SELECT id, title, stage, archived_at FROM videos").all().map((v) => [v.id, { title: v.title, stage: v.stage, archived: Boolean(v.archived_at) }]));
-  send(res, 200, await cachedStorage(videos, { fresh: query.get("fresh") === "1" }));
+  await sendJson(req, res, await cachedStorage(videos, { fresh: query.get("fresh") === "1" }));
 });
 // Logs, agent answers, revisions and failed jobs as one archive; no media, no sign-ins or tokens.
 route("GET", "/api/diagnostics", async (req, res, { query }) => {
@@ -500,7 +518,8 @@ route("GET", "/api/videos/:id", async (req, res, { params }) => {
   const video = requireVideo(params.id);
   const messages = db.prepare("SELECT * FROM messages WHERE video_id = ? ORDER BY id").all(video.id)
     .map((message) => ({ ...message, attachments: messageAttachments(message) }));
-  send(res, 200, { ...videoSummary(video), sources: await listSources(video.id), assets: await listAssets(video.id), versions: await versionsOf(video.id), messages, proposals: videoProposals(video.id) });
+  const [sources, assets, versions] = await Promise.all([listSources(video.id), listAssets(video.id), versionsOf(video.id)]);
+  await sendJson(req, res, { ...videoSummary(video), sources, assets, versions, messages, proposals: videoProposals(video.id) });
 });
 route("PATCH", "/api/videos/:id", async (req, res, { params }) => {
   const video = requireVideo(params.id);
@@ -641,7 +660,7 @@ route("GET", "/api/videos/:id/versions/:version/timeline", async (req, res, { pa
   const number = Number(params.version);
   const timeline = await versionTimeline(video.id, number).catch(() => { throw new HttpError(404, "Нет такой версии"); });
   const waveform = await ensureWaveform(video.id, number).catch((error) => { console.error(error); return null; });
-  send(res, 200, { ...timeline, waveform: waveform ? `/media/videos/${video.id}/versions/${number}/waveform.png` : null });
+  await sendJson(req, res, { ...timeline, waveform: waveform ? `/media/videos/${video.id}/versions/${number}/waveform.png` : null });
 });
 route("GET", "/api/videos/:id/versions/:version/log", async (req, res, { params }) => {
   const video = requireVideo(params.id);
@@ -671,8 +690,9 @@ async function serveStatic(req, res, pathname) {
   if (!file.startsWith(config.paths.public)) throw new HttpError(404, "Не найдено");
   const found = await stat(file).catch(() => null);
   // Single-page app: unknown paths without an extension get index.html.
-  if (!found && !path.extname(relative)) return serveFile(req, res, path.join(config.paths.public, "index.html"));
-  return serveFile(req, res, file);
+  if (!found && !path.extname(relative)) return serveFile(req, res, path.join(config.paths.public, "index.html"), { compress: true });
+  // The build names files under assets/ after their content: a new version is a new name.
+  return serveFile(req, res, file, { compress: true, forever: Boolean(found) && relative.startsWith("assets/") });
 }
 
 const server = http.createServer(async (req, res) => {

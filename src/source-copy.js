@@ -28,11 +28,13 @@ const probe = async (file) => {
 
 /** Encoder settings of the copy: close to lossless at its size, a keyframe every half a second or so. */
 export function copyArguments(input, output, { width, height }) {
-  return ["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:2", "-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
+  return ["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:2",
+    // A decoder thread per core costs twice the CPU of a few of them and is no faster; Whisper runs beside it.
+    "-threads", "4", "-i", input, "-map", "0:v:0", "-an", "-sn", "-dn",
     "-vf", `scale=${width}:${height},setsar=1,format=yuv420p`,
     // Every frame at its own time: the cut picks frames by time.
     "-fps_mode", "passthrough", "-enc_time_base:v", "-1",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-g", "15", "-movflags", "+faststart", output];
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-g", "15", "-movflags", "+faststart", output];
 }
 
 /**
@@ -78,20 +80,52 @@ export async function ensureSourceCopy(analysisDir, sourcePath, media, size, { s
   }
 }
 
+/** Ranges closer than this are read as one; more windows than this are joined at their smallest gaps. */
+const WINDOW_GAP = 3;
+
+/** The stretches of a recording that hold all `ranges` ([{ start, end }], in order), so the rest is not decoded. */
+export function readWindows(ranges, most = 12) {
+  const windows = [];
+  for (const { start, end } of [...ranges].sort((a, b) => a.start - b.start)) {
+    const last = windows.at(-1);
+    if (last && start - last.end < WINDOW_GAP) last.end = Math.max(last.end, end);
+    else windows.push({ start, end });
+  }
+  while (windows.length > most) {
+    let at = 1;
+    for (let i = 2; i < windows.length; i++) if (windows[i].start - windows[i - 1].end < windows[at].start - windows[at - 1].end) at = i;
+    windows.splice(at - 1, 2, { start: windows[at - 1].start, end: windows[at].end });
+  }
+  return windows;
+}
+
+const TRIM = /\[0:v:0\]trim=start=([\d.]+):end=([\d.]+)/g;
+const num = (value) => Number(value.toFixed(6)).toString();
+
 /**
- * Runs the core's FFmpeg command for a preview: the picture of the copy given
- * to it as input, the sound of the recording `soundFrom`.
+ * Runs the core's FFmpeg command (renderVideo) decoding the picture only where
+ * the cut needs it: an input per window instead of the whole recording. The
+ * frames and the sound are the same. `soundFrom` is the recording when the
+ * picture comes from its copy. Every window holds a decoder, so 4K gets fewer.
  */
-export function withSoundFrom(soundFrom, next = run) {
+export function readKeptOnly({ soundFrom = null, windows: most = 12, lead = 0.5, threads = 4, next = run } = {}) {
+  let inputs = null;
   return async (command, args, options) => {
     const at = args.findIndex((arg) => arg === "-/filter_complex" || arg === "-filter_complex_script");
     const input = args.indexOf("-i");
     if (at < 0 || input < 0) return next(command, args, options);
-    const graph = args[at + 1];
-    const text = await readFile(graph, "utf8");
     // The core may run the same graph twice (an older spelling of the option): it is rewritten once.
-    if (text.includes("[0:a:0]")) await writeFile(graph, text.replaceAll("[0:a:0]", "[1:a:0]"));
-    else if (!text.includes("[1:a:0]")) return next(command, args, options);
-    return next(command, [...args.slice(0, input + 2), "-i", soundFrom, ...args.slice(input + 2)], options);
+    if (!inputs) {
+      const graph = await readFile(args[at + 1], "utf8");
+      const windows = readWindows([...graph.matchAll(TRIM)].map(([, start, end]) => ({ start: Number(start), end: Number(end) })), most);
+      if (!windows.length) return next(command, args, options);
+      const seeks = windows.map(({ start }) => Math.max(0, start - lead));
+      await writeFile(args[at + 1], graph.replace(TRIM, (_, start, end) => {
+        const i = windows.findIndex((w) => Number(start) >= w.start && Number(end) <= w.end);
+        return `[${i}:v:0]trim=start=${num(Number(start) - seeks[i])}:end=${num(Number(end) - seeks[i])}`;
+      }).replaceAll("[0:a:0]", `[${windows.length}:a:0]`));
+      inputs = [...windows.flatMap(({ end }, i) => ["-threads", String(threads), ...(seeks[i] > 0 ? ["-ss", num(seeks[i])] : []), "-t", num(end - seeks[i] + 1), "-i", args[input + 1]]), "-i", soundFrom ?? args[input + 1]];
+    }
+    return next(command, [...args.slice(0, input), ...inputs, ...args.slice(input + 2)], options);
   };
 }

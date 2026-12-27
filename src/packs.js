@@ -15,7 +15,7 @@
 // A version keeps a snapshot of its pack in <version>/pack, so re-renders and
 // the final cut do not change when a pack is updated or removed.
 import { execFile } from "node:child_process";
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { config } from "./config.js";
@@ -38,8 +38,22 @@ export const ILLUSTRATIONS_FORMAT = "cutroom-illustrations-v1";
 
 /** Pixel size of a PNG, JPEG or WebP from its header; null if unknown. */
 export async function imageSize(file) {
-  const data = await readFile(file).catch(() => null);
-  if (!data) return null;
+  // The size is in the first bytes; only a JPEG may keep a long preview before it.
+  const head = await readHead(file, 64 * 1024);
+  if (!head) return null;
+  return sizeFrom(head.data) ?? (head.whole ? null : sizeFrom(await readFile(file).catch(() => Buffer.alloc(0))));
+}
+
+async function readHead(file, bytes) {
+  let handle;
+  try {
+    handle = await open(file);
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(bytes), 0, bytes, 0);
+    return { data: buffer.subarray(0, bytesRead), whole: bytesRead < bytes };
+  } catch { return null; } finally { await handle?.close(); }
+}
+
+function sizeFrom(data) {
   if (data.length > 24 && data.readUInt32BE(0) === 0x89504e47) return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
   if (data.length > 30 && data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP") {
     const chunk = data.toString("ascii", 12, 16);
@@ -111,8 +125,26 @@ async function walk(root) {
   return result;
 }
 
-/** Read and check a pack folder. Throws with every problem listed. */
+const read = new Map();
+/**
+ * Read and check a pack folder. Throws with every problem listed. A folder is
+ * read again only when a file in it was added, removed or changed.
+ */
 export async function readPack(dir) {
+  const files = await Promise.all((await walk(dir).catch(() => [])).map(async ({ entry, file }) => ({ entry, file, info: await lstat(file).catch(() => null) })));
+  const seen = files.map(({ file, info }) => `${file}:${info?.size}:${info?.mtimeMs}:${info?.ctimeMs}`).sort().join("\n");
+  let entry = read.get(dir);
+  if (entry?.seen !== seen) {
+    entry = { seen, pack: checkPack(dir, files) };
+    // Packs come and go with versions; the few in use are read again at once.
+    if (read.size > 50) read.clear();
+    read.set(dir, entry);
+    entry.pack.catch(() => {});
+  }
+  return structuredClone(await entry.pack);
+}
+
+async function checkPack(dir, files) {
   const problems = [];
   let manifest;
   try { manifest = JSON.parse(await readFile(path.join(dir, "pack.json"), "utf8")); } catch (error) {
@@ -164,9 +196,9 @@ export async function readPack(dir) {
   const examples = (await readdir(path.join(dir, "examples")).catch(() => [])).filter((name) => /\.(png|jpe?g|webp|mp4)$/i.test(name));
 
   let bytes = 0;
-  for (const { entry, file } of await walk(dir)) {
+  for (const { entry, file, info } of files) {
     if (entry.isSymbolicLink()) problems.push(`${path.relative(dir, file)}: ссылки в пакете запрещены.`);
-    else if (entry.isFile()) bytes += (await lstat(file)).size;
+    else if (entry.isFile()) bytes += info?.size ?? 0;
   }
   if (bytes > MAX_PACK_BYTES) problems.push(`пакет больше ${MAX_PACK_BYTES / 1024 / 1024} МБ.`);
   if (problems.length) throw new Error(`Пакет вкуса не прошёл проверку:\n- ${problems.join("\n- ")}`);
@@ -187,21 +219,20 @@ export async function readPack(dir) {
 /** Every pack: built-in first. Broken installed packs are listed with their error. */
 export async function listPacks() {
   const { builtin, installed } = packDirs();
-  const result = [];
-  for (const [root, isBuiltin] of [[builtin, true], [installed, false]]) {
+  const lists = await Promise.all([[builtin, true], [installed, false]].map(async ([root, isBuiltin]) => {
     const entries = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory() && !e.name.startsWith("."));
-    for (const name of entries.map((e) => e.name).sort()) {
-      try { result.push({ ...(await readPack(path.join(root, name))), builtin: isBuiltin }); } catch (error) {
-        result.push({ id: name, name, version: "?", builtin: isBuiltin, error: error.message, dir: path.join(root, name) });
+    return Promise.all(entries.map((e) => e.name).sort().map(async (name) => {
+      try { return { ...(await readPack(path.join(root, name))), builtin: isBuiltin }; } catch (error) {
+        return { id: name, name, version: "?", builtin: isBuiltin, error: error.message, dir: path.join(root, name) };
       }
-    }
-  }
-  return result;
+    }));
+  }));
+  return lists.flat();
 }
 
 /** The pack to use: the chosen one if it is installed and valid, else the built-in default. */
-export async function resolvePack(id) {
-  const packs = (await listPacks()).filter((pack) => !pack.error);
+export async function resolvePack(id, listed = null) {
+  const packs = (listed ?? await listPacks()).filter((pack) => !pack.error);
   return packs.find((pack) => pack.id === id) ?? packs.find((pack) => pack.id === DEFAULT_PACK) ?? null;
 }
 
