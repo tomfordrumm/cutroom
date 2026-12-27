@@ -100,13 +100,13 @@ function transcriptMarkdown(packet, sounds = [], silences = null, settings = nul
 /** Whisper + take detection once per recording; later versions reuse it. */
 // The Whisper prompt is not part of the key: a new word would re-transcribe
 // every recording. Words added later reach old recordings as replacements.
-async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
-  const settings = analysisSettings();
+async function prepareAnalysis(videoId, sourcePath, { signal, step, frozen = null }) {
+  const settings = frozen?.settings ?? analysisSettings();
   const model = whisperModelId(getSetting("whisperModel"));
   const fingerprint = await sourceFingerprint(sourcePath);
   const settingsHash = createHash("sha256").update(JSON.stringify(settings)).digest("hex").slice(0, 8);
   const key = `${fingerprint.sampleSha256.slice(0, 16)}-${model}-${settings.language}-${settingsHash}`;
-  const dir = path.join(videoDir(videoId), "analysis", key);
+  const dir = frozen?.analysisDir ?? path.join(videoDir(videoId), "analysis", key);
   const packetPath = path.join(dir, "review.json");
   const mediaPath = path.join(dir, "media.json");
   const soundsPath = path.join(dir, "sounds.json");
@@ -120,6 +120,7 @@ async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
     const asr = await exists(path.join(dir, "asr.json")) ? await readJson(path.join(dir, "asr.json")) : { model };
     return { dir, packet: await readJson(packetPath), media, sounds, silences, faces, fingerprint, settings, asr, reused: true };
   }
+  if (frozen) throw new Error("Сохранённый анализ недоступен. Проверь предыдущую версию.");
   await mkdir(dir, { recursive: true });
   step("models", "Проверяю модели Whisper");
   const models = await ensureModels(model, (message) => step("models", message));
@@ -523,7 +524,7 @@ export async function runEditJob(job, { signal }) {
   const comments = await commentsFor(video.id, number);
   const scope = await visualScope(video, comments);
 
-  const prepared = await prepareAnalysis(video.id, sourcePath, { signal, step });
+  const prepared = await prepareAnalysis(video.id, sourcePath, { signal, step, frozen: scope?.context });
   const { media, sounds, silences, faces, fingerprint, settings } = prepared;
   assertSameSource(prepared.packet, fingerprint, media.duration, "Кэш анализа");
   signal.throwIfAborted();
@@ -645,7 +646,8 @@ export async function runEditJob(job, { signal }) {
       }
       if (reviewFirst) {
         step("review", "Проверяю раскладку графики");
-        await buildCut(dir, { signal, onProgress: (message, percent) => step("render", message, percent) });
+        const draft = await buildCut(dir, { signal, onProgress: (message, percent) => step("render", message, percent) });
+        checkTimeline(scope, draft.timeline);
         const review = await currentReview(dir, previewResolution(media), null, () =>
           reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }))
           .catch((error) => ({ status: "error", error }));
@@ -695,7 +697,10 @@ export async function runEditJob(job, { signal }) {
     const checked = validateGraphics(finalGraphics, { duration: media.duration, custom: await customComponents(dir), pack: await versionPack(dir), media: { videoId: video.id, versionDir: dir } });
     const refs = graphicsMediaRefs(checked);
     // Existing frozen media must not be refreshed from a changed library.
-    const preserved = new Set(scope ? graphicsMediaRefs(scope.graphics) : []);
+    const preserved = new Set();
+    if (scope) for (const ref of graphicsMediaRefs(scope.graphics)) {
+      if (await exists(path.join(dir, "media", ref))) preserved.add(ref);
+    }
     frozenMedia = [...refs.filter(r => preserved.has(r)), ...await freezeMedia(dir, refs.filter(r => !preserved.has(r)), video.id)];
   }
 
@@ -788,6 +793,7 @@ export async function runEditJob(job, { signal }) {
   const extras = `${graphicsResult ? ` Графика: ${graphicsResult.overlays} элементов.` : ""}${soundSummary ? ` Звук: ${soundSummary}.` : ""}${loudness}${spent}`;
   const warnings = placed?.warnings?.length ? `\nПроверка монтажа: ${placed.warnings.join("; ")}` : "";
   const layoutIssues = layoutReview?.overlays?.filter((o) => o.status !== "pass") ?? [];
+  const transitionIssues = weakTransitions(layoutReview?.transitions);
   const layoutNote = layoutReview?.status === "error" ? "\nНе удалось проверить итоговую раскладку: " + layoutReview.error : layoutIssues.length
     ? `\nПроверка раскладки: ${layoutIssues.map((o) => `${o.id} — ${[...new Set(o.samples.flatMap((sample) => sample.problems))].join("; ")}`).join("; ")}`
     : "";
@@ -798,7 +804,7 @@ export async function runEditJob(job, { signal }) {
     proposals.proposed.length ? `\nАгент предлагает в словарь: ${proposals.proposed.map((e) => `«${e.from}» → «${e.to}»`).join(", ")}. Ответьте ниже.` : "",
     remember.length ? `\nАгент предлагает запомнить в профиле вкуса: ${remember.length}. Ответьте ниже.` : "",
   ].join("");
-  const summary = `Версия ${name}: ${timeline.duration.toFixed(1)} с из ${media.duration.toFixed(1)} с, вырезано ${Math.max(0, media.duration - timeline.duration).toFixed(1)} с. Распознавание: ${prepared.asr.model}.${extras}${packInfo ? ` Пакет: ${packInfo.name}.` : ""}${warnings}${layoutNote}${sceneNote}${dictionaryNote}`;
+  const summary = `Версия ${name}: ${timeline.duration.toFixed(1)} с из ${media.duration.toFixed(1)} с, вырезано ${Math.max(0, media.duration - timeline.duration).toFixed(1)} с. Распознавание: ${prepared.asr.model}.${extras}${packInfo ? ` Пакет: ${packInfo.name}.` : ""}${warnings}${layoutNote}${transitionIssues.length ? "\n" + transitionIssues.join("\n") : ""}${sceneNote}${dictionaryNote}`;
   addMessage(video.id, "agent", answer.reply || "Готово.", number);
   addMessage(video.id, "system", summary, number);
   updateVideo(video.id, { stage: "review", latest_version: number });

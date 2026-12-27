@@ -1,28 +1,30 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, lstat } from "node:fs/promises";
 import path from "node:path";
+import { config } from "./config.js";
 
 // A full review is only reusable inside the current job. Large media use
 // file identity and change times. Small JSON and component files use content.
-export async function reviewKey(dir, size) {
+export async function reviewKey(dir, size, sharedOnly = false) {
   const hash = createHash("sha256").update(JSON.stringify([size.width, size.height]));
-  async function visit(name) {
-    const file = path.join(dir, name);
+  async function visit(name, root = dir) {
+    const file = path.join(root, name);
     const info = await lstat(file, { bigint: true }).catch(e => {
       if (e.code !== "ENOENT") throw e;
     });
     hash.update(JSON.stringify(name));
     if (!info) return hash.update("missing");
     if (info.isDirectory()) {
-      for (const child of (await readdir(file)).sort()) await visit(path.join(name, child));
+      for (const child of (await readdir(file)).sort()) await visit(path.join(name, child), root);
     } else if (info.isFile() && info.size < 2_000_000n) {
       hash.update(createHash("sha256").update(await readFile(file)).digest());
     } else {
       hash.update([info.dev, info.ino, info.size, info.ctimeNs].join("/"));
     }
   }
-  for (const name of ["context.json", "decisions.json", "overrides.json", "timeline.json", "graphics.json",
+  for (const name of sharedOnly ? ["custom", "pack"] : ["context.json", "decisions.json", "overrides.json", "timeline.json", "graphics.json",
     "scenes.json", "faces.json", "custom", "pack", "media", "clips", "images", "out/cut.json", "out/cut.mp4"]) await visit(name);
+  if (!sharedOnly) for (const name of ["gfx/src", "src", "tools"]) await visit(name, config.root);
   return hash.digest("hex");
 }
 

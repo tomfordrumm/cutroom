@@ -16,15 +16,16 @@ export const isVisual = comments => comments.some(c => marker.test(c.body?.trimS
 
 export async function visualScope(video, comments, versions = null) {
   if (!isVisual(comments)) return null;
-  if (!video.latest_version) throw new Error("/visual требует предыдущую версию.");
+  if (!video?.latest_version) throw new Error("/visual требует предыдущую версию.");
   const number = video.latest_version;
   const from = path.join(versions ?? path.join(videoDir(video.id), "versions"), versionName(number));
   const [map, timeline, graphics, context] = await Promise.all(
     ["scenes.json", "timeline.json", "graphics.json", "context.json"].map(f => json(from, f)));
+  if (!Array.isArray(timeline.words) || !Array.isArray(timeline.segments)) throw new Error("Нет таймлайна для /visual.");
   if (!Array.isArray(map.scenes) || !map.scenes.length || !Array.isArray(graphics.overlays)) throw new Error("Нет карты сцен для /visual.");
   const targets = new Set();
   for (const comment of comments) {
-    const line = comment.body.trimStart().split("\n")[0];
+    const line = (comment.body ?? "").trimStart().split("\n")[0];
     if (!marker.test(line)) continue;
     const ids = line.slice(7).trim().split(/[,\s]+/).filter(Boolean);
     if (!ids.length) {

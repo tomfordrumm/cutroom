@@ -806,20 +806,22 @@ async function checkPresenter(o, plan, prepared, work, entry) {
  * frame, measure it, and compare with the face, the captions and the platform
  * safe zone. Also renders a contact sheet of the graphics over the video.
  */
-export async function reviewGraphics(dir, { duration, size, sceneId = null, onProgress = () => {} }) {
+export async function reviewGraphics(dir, { duration, size, sceneId = null, expand = false, onProgress = () => {} }) {
   const prepared = await prepareGraphics(dir, duration);
   if (!prepared) throw new Error("Нет graphics.json.");
   const { width, height } = size;
   const u = Math.min(width, height) / 1080;
   const safe = safeArea(width, height);
-  const scenes = selectScenes(await sceneRanges(dir, prepared), sceneId);
+  const allScenes = await sceneRanges(dir, prepared);
+  const nearby = selectScenes(allScenes, sceneId);
+  const scenes = expand ? allScenes : nearby;
   const base = sceneId ? "frames/local/" + sceneId : "frames";
   const work = path.join(dir, base, "review");
   await rm(work, { recursive: true, force: true });
   for (const name of await readdir(path.join(dir, base)).catch(() => [])) if (/^(scenes|review)-sheet-\d+\.jpg$/.test(name)) await rm(path.join(dir, base, name), { force: true });
   await mkdir(work, { recursive: true });
   const checked = prepared.overlays.filter(o => o.type !== "zoom" &&
-    (!sceneId || scenes.some(s => s.from < o.to && o.from < s.to)));
+    (!sceneId || expand || scenes.some(s => s.from < o.to && o.from < s.to)));
   const report = { checkedAt: new Date().toISOString(), size, camera: prepared.camera, faces: prepared.faces.length > 0, overlays: [], sheets: [] };
 
   // Every still of the review is known up front and drawn in one render.

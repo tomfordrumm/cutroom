@@ -1,4 +1,4 @@
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { reviewKey } from "./review-key.js";
 
@@ -27,10 +27,15 @@ export async function inspectScene(dir, id, size, render, evaluate) {
   const images = prev?.images ?? [];
   const cached = prev?.key === key && images.length > 0 &&
     await Promise.all(images.map(f => access(path.join(dir, f)))).then(() => true, () => false);
-  const result = cached ? prev : await evaluate(await render(base));
+  // A failed new render must not leave the old key pointing to partial sheets.
+  if (!cached) await rm(file, { force: true });
+  const sharedKey = await reviewKey(dir, size, true);
+  // A modified TSX file can be imported by other components. Do not guess its dependency graph.
+  const expand = Boolean(prev && prev.sharedKey !== sharedKey);
+  const result = cached ? prev : await evaluate(await render(base, expand));
   if (!cached) {
     if (await reviewKey(dir, size) !== key) throw new Error("Исходные файлы изменились во время проверки.");
-    await writeFile(file, JSON.stringify({ ...result, key }, null, 2));
+    await writeFile(file, JSON.stringify({ ...result, key, sharedKey }, null, 2));
   }
   return { file: base + "/report.json", images: result.images, scenes: result.scenes, cached,
     failed: result.failed, ...changedIssues(result.issues, prev?.issues) };

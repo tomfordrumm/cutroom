@@ -38,7 +38,9 @@ test("local review sees both boundaries, reuses only complete sheets, reports un
   assert.throws(() => selectScenes(ranges, "../a"));
   let calls = 0;
   const file = "frames/local/b/sheet.jpg";
-  const run = () => inspectScene(dir, "b", size, async base => {
+  let expanded = false;
+  const run = () => inspectScene(dir, "b", size, async (base, expand) => {
+    expanded = expand;
     await mkdir(path.join(dir, base), { recursive: true });
     await writeFile(path.join(dir, file), "image");
     return ++calls;
@@ -51,6 +53,11 @@ test("local review sees both boundaries, reuses only complete sheets, reports un
   await writeFile(path.join(dir, "scenes.json"), "{}");
   assert.equal((await run()).cached, false);
   assert.equal(calls, 3);
+  assert.equal(expanded, false);
+  await mkdir(path.join(dir, "custom"));
+  await writeFile(path.join(dir, "custom/A.tsx"), "shared");
+  await run();
+  assert.equal(expanded, true);
 });
 
 test("usage deduplicates blocks, splits retries, keeps CLI totals and no prompt content", async t => {

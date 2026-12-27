@@ -109,7 +109,7 @@ async function main([command, sub, ...rest]) {
     const { width, height } = await readJson(path.join(dir, "out", "cut.json"));
     const size = { width, height };
     const result = await inspectScene(dir, id, size,
-      () => reviewGraphics(dir, { duration: version.media.duration, size, sceneId: id }),
+      (_base, expand) => reviewGraphics(dir, { duration: version.media.duration, size, sceneId: id, expand }),
       async report => {
         const check = await checkScenes(dir, await readGraphics(dir));
         const slides = weakTransitions(report.transitions).map(s => s.replaceAll("frames/review/", "frames/local/" + id + "/review/"));
