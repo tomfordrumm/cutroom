@@ -1,0 +1,94 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, readFile, mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { tmpdir } from "node:os";
+import { compileVisual, materializeVisual, restoreFields, correction } from "../src/visual-plan.js";
+import { assertVisual } from "../src/visual-revision.js";
+import { workflowProblems } from "../src/workflow.js";
+
+const scope = {
+  targets:new Set(["demo"]),
+  map:{thread:"old", scenes:[
+    {id:"hook", start:0,end:1,overlays:["intro"]},
+    {id:"demo", purpose:"demonstration",start:2,end:6,overlays:["cam","tools","sub"]},
+  ]},
+  graphics:{audio:["original"],overlays:[
+    {id:"intro",type:"title",start:0,end:1},
+    {id:"cam",type:"video",start:2,end:6},
+    {id:"tools",type:"custom",component:"Demo",start:2,end:6},
+    {id:"sub",type:"custom",component:"CaptionPage",start:4,end:6},
+  ]},
+};
+const patch = { replace:"tools", show:"test",remove:["cam"],actions:[
+  {step:"connect",title:"Sources",items:["X","Y"]},
+  {step:"filter",at:2,title:"Pick",items:["Reject","Keep"],sources:["X","Y"]},
+]};
+const compile = change => compileVisual(scope,{thread:"new",scenes:{demo:{...patch,...change}}});
+
+test("data plan compiles a timed sequence and preserves neighbouring layers and captions", () => {
+  const {map, graphics} = compile();
+  assert.equal(map.thread,"new");
+  assert.deepEqual(map.scenes[1].overlays,["tools","tools-1","sub"]);
+  assert.deepEqual(map.scenes[1].text,["Sources","X","Y","Pick","Reject","Keep"]);
+  assert.deepEqual(graphics.overlays.map(o => [o.start,o.end]),[[0,1],[2,4],[4,6],[4,6]]);
+  assert.equal(graphics.overlays[2].type,"workflow");
+  assert.equal(scope.graphics.overlays[1].id,"cam");
+});
+
+test("refuse protected layers, invalid ordering, out-of-range time and mismatched sources", () => {
+  assert.ok(compile({remove:["sub","intro"]}).graphics.overlays.some(o=>o.id==="sub"));
+  for (const change of [{remove:["missing"]},{replace:"intro"},
+    {actions:[patch.actions[1]]},{actions:[patch.actions[0],{...patch.actions[1],at:4}]},
+    {actions:[{...patch.actions[1],at:0,sources:["A"]}]}]) assert.throws(()=>compile(change));
+  assert.throws(()=>compileVisual(scope,{scenes:{hook:patch}}),/hook/);
+  assert.ok(workflowProblems({step:"reply",body:"no",text:"yes",button:"ok",title:"msg",highlights:["missing"]}).length);
+});
+
+test("portrait requires the matching video and retains presenter checks", () => {
+  const portrait = {remove:[],presenter:"cam",actions:[{step:"brief",title:"Intro",items:["Start","End"]}]};
+  const {graphics} = compile(portrait);
+  assert.equal(graphics.overlays[1].props.presenter,true);
+  assert.equal(graphics.overlays[1].end,5);
+  assert.equal(graphics.overlays[2].props.portrait,true);
+  assert.throws(()=>compile({...portrait,presenter:"tools"}),/presenter/);
+});
+
+test("repair the frozen contract without reverting an allowed layer edit", () => {
+  const draft = structuredClone(scope.map), g = structuredClone(scope.graphics);
+  draft.thread = "changed";
+  draft.scenes[1].end = 99;
+  draft.scenes.reverse();
+  draft.scenes[1].show = "wrong";
+  g.audio = [];
+  g.overlays.pop();
+  g.overlays[2].component = "New";
+  const result = restoreFields(scope,draft,g);
+  assert.deepEqual(result.map,scope.map);
+  assert.deepEqual(result.graphics.audio,scope.graphics.audio);
+  assert.equal(result.graphics.overlays[2].component,"New");
+  assert.equal(result.graphics.overlays[3].id,"sub");
+});
+
+test("materialisation restores changed decisions and dictionary with no model, repeats from parent",async t=>{
+  const dir = await mkdtemp(path.join(tmpdir(),"plan-test-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const from = path.join(dir,"parent");
+  await mkdir(from);
+  await writeFile(path.join(from,"decisions.json"),'{"keep":[1]}');
+  await writeFile(path.join(dir,"decisions.json"),'{}');
+  await writeFile(path.join(dir,"dictionary.json"),'{}');
+  await writeFile(path.join(dir,"visual.json"),JSON.stringify({scenes:{demo:patch}}));
+  const check = () => materializeVisual({...scope,from},dir);
+  assert.deepEqual((await check()).restored,["decisions.json","dictionary.json"]);
+  assert.deepEqual((await check()).restored,[]);
+  await assertVisual({...scope,from},dir);
+  assert.equal(JSON.parse(await readFile(path.join(dir,"graphics.json"))).overlays.length,4);
+});
+
+test("worker reports only a bounded deduplicated list to the next session",()=>{
+  assert.equal(correction([]),"");
+  const text = correction(["issue","issue",...Array.from({length:25},(_,i)=>i+"x".repeat(900))]);
+  assert.equal(text.match(/issue/g).length,1);
+  assert.ok(text.length<3100);
+});

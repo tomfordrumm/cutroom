@@ -9,7 +9,7 @@ function stage(blocks, previous) {
     b.input?.command ?? (b.name + " " + (b.input?.file_path ?? ""))).join("\n");
   if (/cutroom\s+(review|gfx\s+(review|still))\b|frames\/(?:review|scenes-sheet)/.test(commands)) return "review";
   if (/(?:Write|Edit|>)\s+.*(?:reply|critique)\.md/.test(commands)) return "report";
-  if (previous === "inspect" && /Write |Edit |apply_patch|sed -i|>\s*(graphics|scenes)\.json/.test(commands)) return "edit";
+  if (previous === "inspect" && /Write |Edit |apply_patch|sed -i|>\s*(graphics|scenes|visual)\.json/.test(commands)) return "edit";
   return previous;
 }
 

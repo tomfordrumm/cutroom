@@ -96,6 +96,7 @@ export function overlayText(overlay) {
   const props = overlay.props ?? {};
   const messages = overlay.type === "chat" && Array.isArray(props.messages) ? props.messages.map((m) => clean(m?.text)).filter(Boolean) : [];
   if (overlay.type === "workflow" && props.button) messages.push(clean(props.button));
+  if (overlay.type === "workflow" && Array.isArray(props.sources)) messages.push(...props.sources);
   return [...messages, ...TEXT_KEYS.flatMap((key) => {
     const value = props[key];
     if (typeof value === "string") return [value];
@@ -299,7 +300,7 @@ export function reviewScenes({ graphics, scenes: raw, speech, custom = [], pack 
     const typing = overlays.some((o) => o.props?.hideCaptions === true);
     const shown = [...new Set([...scene.text, ...overlays.flatMap(overlayText)])];
     const reading = directed && isReadingScene(scene) && ["thing", "example"].includes(scene.device)
-      && overlays.some((o) => ["custom", "pack", "chat", "image", "video"].includes(o.type))
+      && overlays.some((o) => (["custom", "pack", "chat", "image", "video"].includes(o.type) || (o.type === "workflow" && o.props.step !== "connect")))
       && overlays.every((o) => !["title", "lowerThird", "stat", "list", "fullscreen", "callout"].includes(o.type));
     if (scene.reading && !reading) problems.push(`${scene.id}: reading требует показа самого материала (thing/example), не плашки.`);
     if (typing && !reading) continue;

@@ -47,6 +47,10 @@ export async function visualScope(video, comments, versions = null) {
     if (!edit && !targets.has(all[i-1]?.id) && !targets.has(all[i+1]?.id)) return [];
     const r = sourceRangeToProgram(timeline.segments, s.start, s.end);
     return [{ id: s.id, edit, start: s.start, end: s.end, overlays: s.overlays, show: s.show,
+      ...(edit ? { text:s.text, layers: graphics.overlays.filter(o => s.overlays?.includes(o.id)).map(o => ({
+        id:o.id, type:o.type, component:o.component, stage:o.props?.stage, start:o.start, end:o.end,
+        ...(o.type === "workflow" ? {props:o.props} : {}),
+      })) } : {}),
       program: r, words: r ? wordsAround(timeline, r.start, 0, r.end) : "" }];
   });
   return { from, targets, map, graphics, context, timeline, brief: { number, mode: "visual", scenesFormat: map.format, scenes } };
@@ -76,21 +80,11 @@ async function protectTree(from, dir, name) {
   }
 }
 
-export function checkScope({ map, graphics, targets }, nextMap, nextGraphics) {
-  const { scenes, ...meta } = map;
-  const { scenes: next, ...after } = nextMap;
-  if (!same(meta, after) || !same(scenes.map(s => s.id), next.map(s => s.id))) locked("карта и порядок сцен");
-  const { overlays, ...global } = graphics;
-  const { overlays: updated, ...settings } = nextGraphics;
-  if (!same(global, settings)) locked("звук, субтитры, оформление и переходы");
+export function protectedLayers({map:{scenes}, graphics:{overlays}, targets}) {
   const fixed = new Set();
-  scenes.forEach((s, i) => {
-    if (!targets.has(s.id)) {
-      if (!same(s, next[i])) locked(s.id);
-      for (const id of s.overlays ?? []) fixed.add(id);
-    }
-    for (const k of ["start", "end", "purpose"]) if (s[k] !== next[i][k]) locked(s.id + "." + k);
-  });
+  for (const s of scenes) if (!targets.has(s.id)) {
+    for (const id of s.overlays ?? []) fixed.add(id);
+  }
   // A single mask may span several adjacent scenes, while only the first
   // scene owns its id. Never cross an unselected scene or an uncovered gap.
   const free = (o, list) => {
@@ -107,6 +101,23 @@ export function checkScope({ map, graphics, targets }, nextMap, nextGraphics) {
   for (const o of overlays) {
     if (!free(o, scenes) || o.type === "zoom" || o.component === "CaptionPage" || Array.isArray(o.props?.words)) fixed.add(o.id);
   }
+  return { fixed, free };
+}
+
+export function checkScope({ map, graphics, targets }, nextMap, nextGraphics) {
+  const { scenes, ...meta } = map;
+  const { scenes: next, ...after } = nextMap;
+  // The synopsis is descriptive. Only the data plan may refresh it.
+  if (typeof after.thread === "string" && after.thread.trim()) meta.thread = after.thread;
+  if (!same(meta, after) || !same(scenes.map(s => s.id), next.map(s => s.id))) locked("карта и порядок сцен");
+  const { overlays, ...global } = graphics;
+  const { overlays: updated, ...settings } = nextGraphics;
+  if (!same(global, settings)) locked("звук, субтитры, оформление и переходы");
+  const { fixed, free } = protectedLayers({map, graphics, targets});
+  scenes.forEach((s,i) => {
+    if (!targets.has(s.id) && !same(s,next[i])) locked(s.id);
+    for (const k of ["start", "end", "purpose"]) if (s[k] !== next[i][k]) locked(s.id + "." + k);
+  });
   if (!same(overlays.filter(o => fixed.has(o.id)), updated.filter(o => fixed.has(o.id)))) locked("слои соседей, камера и субтитры");
   for (const o of updated) {
     if (!fixed.has(o.id) && (!free(o, next) || o.type === "zoom" || o.component === "CaptionPage" || Array.isArray(o.props?.words))) locked(o.id);

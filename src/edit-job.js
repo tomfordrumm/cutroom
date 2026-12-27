@@ -24,6 +24,7 @@ import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderAudio } from "@openroughcut/core/render-audio.js";
 import { run } from "@openroughcut/core/process.js";
 import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
+import { materializeVisual, correction } from "./visual-plan.js";
 import { currentReview } from "./review-key.js";
 import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
@@ -349,6 +350,10 @@ async function answerWrittenSince(dir, since) {
   return false;
 }
 
+function scopedPrompt(scope) {
+  return scope ? "Выполни visual-правку из request.json по уже загруженным инструкциям. Основной результат — visual.json и reply.md. Техническую проверку после твоего ответа выполнит worker." : null;
+}
+
 async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
   const scoped = previous?.mode === "visual";
   const instructions = await readFile(path.join(config.paths.instructions, scoped ? "visual.md" : "AGENTS.md"), "utf8");
@@ -379,7 +384,7 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
     defaultMusic: materials.defaultMusic ? `library/music/${materials.defaultMusic}` : null,
     agent,
     pack: pack ? { id: pack.id, name: pack.name, version: pack.version, instructions: "pack/instructions/README.md" } : null,
-    output: {
+    output: scoped ? {plan:"visual.json",reply:"reply.md"} : {
       decisions: "decisions.json",
       overrides: "overrides.json",
       scenes: "scenes.json",
@@ -390,7 +395,7 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
       remember: "remember.json",
       critique: "critique.md",
     },
-    decisionsTemplate: { format: DECISIONS_FORMAT, review: "review.json", keep: [], remove: [], cut: [], notes: "" },
+    decisionsTemplate: scoped ? undefined : { format: DECISIONS_FORMAT, review: "review.json", keep: [], remove: [], cut: [], notes: "" },
   });
 }
 
@@ -571,6 +576,7 @@ export async function runEditJob(job, { signal }) {
   let answer;
   let agentRun = null;
   let passedReview = null;
+  const visualChecks = [];
   if (agent === "none") {
     if (scope) throw new Error("Для /visual нужен монтажёр.");
     step("agent", "Агент не подключён: беру решения детектора");
@@ -585,7 +591,7 @@ export async function runEditJob(job, { signal }) {
     const logPath = path.join(dir, "agent.log");
     // Both agents load AGENTS.md (CLAUDE.md) into their context themselves: asking
     // to read it made them cat 43 KB again, carried through every later call.
-    const basePrompt = "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Инструменты: команда cutroom (cutroom --help).";
+    const basePrompt = scopedPrompt(scope) ?? "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Инструменты: команда cutroom (cutroom --help).";
     // A resumed session knows the task; a run that never got one starts it as usual.
     let prompt = !resume ? basePrompt : resume.sessionId ? `${RESUME_PROMPT}\n\n${resume.prompt === basePrompt ? "" : resume.prompt}`.trim() : resume.prompt ?? basePrompt;
     const { model, effort } = normalizeAgentModels(getSetting("agentModels", {}))[agent];
@@ -629,16 +635,17 @@ export async function runEditJob(job, { signal }) {
         if (result.exitCode !== 0 && !(await answerWrittenSince(dir, agentStarted))) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
+        if (scope) visualChecks.push({attempt, ...await materializeVisual(scope,dir)});
         await assertVisual(scope, dir);
         answer = await validateVersion(dir, packet, media.duration);
         await ensureDirection(dir);
       } catch (error) {
         if (attempt === 2 || /завершился с кодом/.test(error.message)) throw error;
-        prompt = `${basePrompt}\n\nПредыдущий ответ не прошёл проверку: ${error.message}\nИсправь файлы ответа и проверь склейку, план (cutroom scenes check для v3) и графику, если она есть.`;
+        prompt = scope ? correction([error.message]) : `${basePrompt}\n\nПредыдущий ответ не прошёл проверку: ${error.message}\nИсправь файлы ответа и проверь склейку, план (cutroom scenes check для v3) и графику, если она есть.`;
         continue;
       }
       // Graphics: the core checks the layout itself; one more pass for the agent if it covers the face or captions.
-      const reviewFirst = attempt === 1 && await readGraphics(dir);
+      const reviewFirst = (scope || attempt === 1) && await readGraphics(dir);
       if (attempt === 1 && !reviewFirst) {
         const { problems } = await sceneCheck(dir, media.duration);
         if (problems.length) {
@@ -653,18 +660,24 @@ export async function runEditJob(job, { signal }) {
         const review = await currentReview(dir, previewResolution(media), null, () =>
           reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }))
           .catch((error) => ({ status: "error", error }));
+        if (scope && review.status === "error") throw review.error;
         if (review.status !== "fail" && review.status !== "error") passedReview = review;
         const sceneProblems = (await sceneCheck(dir, media.duration)).problems;
         const slides = weakTransitions(review.transitions);
         if (review.status === "fail" || sceneProblems.length || slides.length) {
           const layout = review.status === "fail" ? review.overlays.filter((o) => o.status === "fail")
             .map((o) => `${o.id}: ${[...new Set(o.samples.flatMap((sample) => sample.problems))].join("; ")}`).join("\n") : "";
+          if (scope) {
+            prompt = correction([layout, ...sceneProblems, ...slides]);
+            if (attempt === 2 || !prompt) throw new Error(prompt || "Не пройдена визуальная проверка");
+            passedReview = null;
+            continue;
+          }
           prompt = [
             basePrompt,
             layout ? `Проверка раскладки (cutroom gfx review) нашла ошибки:\n${layout}` : null,
             sceneProblems.length ? `Карта сцен и текст на экране (cutroom gfx check):\n${sceneProblems.join("\n")}` : null,
             slides.length ? `Стыки полноэкранных сцен (cutroom gfx review):\n${slides.join("\n")}` : null,
-            scope ? "Исправь только разрешённые сцены и проверь их командой cutroom review --scene ID." :
             "Исправь план или его реализацию. Для v3 проверь cutroom scenes check. Обнови critique.md по задачам сцен. Запусти cutroom gfx check и cutroom gfx review и посмотри лист кадров. Остальное не меняй. Допиши в reply.md, что исправил.",
           ].filter(Boolean).join("\n\n");
           passedReview = null; // Another attempt can change layout even for a text-only failure.
@@ -775,6 +788,7 @@ export async function runEditJob(job, { signal }) {
   await writeJson(path.join(dir, "build.json"), {
     agent,
     agentRun,
+    visualChecks: scope ? visualChecks : undefined,
     visualScenes: scope ? [...scope.targets] : undefined,
     stageUsage: agentRun ? await stageUsage(path.join(dir, "agent.log")).catch(() => null) : null,
     pack: packInfo,
