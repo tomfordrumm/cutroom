@@ -95,7 +95,7 @@ function OverlayView({ overlay, ...rest }: { overlay: PlacedOverlay } & Omit<Ove
 /** Same rule as the worker (graphics.js isFullFrame). */
 function isFullFrame(o: PlacedOverlay) {
   const full = PACK.fullFrame ?? []
-  return o.type === "fullscreen" || o.props.fullFrame === true
+  return o.type === "workflow" || o.type === "fullscreen" || o.props.fullFrame === true
     || ((o.type === "image" || o.type === "video") && (o.props.position ?? "full") === "full")
     || (o.type === "pack" && full.includes(o.component ?? ""))
     || (Boolean(PACK.replaces[o.type]) && full.includes(PACK.replaces[o.type]))

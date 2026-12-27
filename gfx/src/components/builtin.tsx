@@ -5,6 +5,7 @@ import { useLayout, useZoneStyle } from "../layout"
 import { clamp, useEnterExit } from "../motion"
 import type { OverlayProps } from "../types"
 import { Action } from "./Action"
+import { Workflow } from "./Workflow"
 import { Clip, Picture } from "./media"
 import { Chat, Sticker } from "./scenes"
 
@@ -157,6 +158,7 @@ export const BUILTIN: Record<string, React.ComponentType<OverlayProps>> = {
   lowerThird: LowerThird,
   callout: Callout,
   action: Action,
+  workflow: Workflow,
   image: Picture,
   video: Clip,
   sticker: Sticker,

@@ -4,6 +4,7 @@
 //   graphics.json        theme, captions, overlays, audio — written by the agent
 //   custom/<Name>.tsx    optional components written by the agent
 //   graphics.placed.json overlays on program time (for the UI timeline)
+import { workflowProblems } from "./workflow.js";
 import { selectScenes } from "./scene-review.js";
 import { inspectPresenter, markPresenters, presenterFrames } from "./presenter.js";
 import { createHash } from "node:crypto";
@@ -28,7 +29,7 @@ import { measureTracks, trackGains } from "./sound.js";
 import { sourceRangeToProgram, sourceToProgram } from "./timeline.js";
 
 export const GRAPHICS_FORMAT = "cutroom-graphics-v1";
-export const OVERLAY_TYPES = ["title", "fullscreen", "list", "stat", "lowerThird", "callout", "action", "chat", "sticker", "zoom", "image", "video", "custom", "pack"];
+export const OVERLAY_TYPES = ["title", "fullscreen", "list", "stat", "lowerThird", "callout", "action", "workflow", "chat", "sticker", "zoom", "image", "video", "custom", "pack"];
 export const AUDIO_TYPES = ["music", "sfx"];
 // `volume` and `pauseVolume`: with sound settings frozen in the version they
 // are multipliers (≤ 1) of the author's level relative to the voice; the
@@ -188,6 +189,7 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
       return;
     }
     if (o.props !== undefined && (typeof o.props !== "object" || Array.isArray(o.props))) { problems.push(`${where}: props должен быть объектом.`); return; }
+    if (o.type === "workflow") for (const msg of workflowProblems(o.props)) problems.push(where + ": " + msg);
     if (o.type === "zoom" && o.props?.mode === "push") {
       for (const [key, min, max] of [["scale", 1, 1.5], ["x", 0, 1], ["y", 0, 1]]) {
         const value = o.props[key];
@@ -735,7 +737,7 @@ function faceBox(prepared, frame, { width, height }) {
 }
 
 /** A graphic meant to cover the whole frame: built-in fullscreen, a pack's full-frame component or props.fullFrame. */
-export const isFullFrame = (o, pack) => o.type === "fullscreen" || o.props?.fullFrame === true
+export const isFullFrame = (o, pack) => o.type === "workflow" || o.type === "fullscreen" || o.props?.fullFrame === true
   || ((o.type === "image" || o.type === "video") && (o.props?.position ?? "full") === "full")
   || (o.type === "pack" && (pack?.fullFrame ?? []).includes(o.component))
   || (pack?.replaces?.[o.type] && (pack?.fullFrame ?? []).includes(pack.replaces[o.type]));
