@@ -23,6 +23,8 @@ import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js"
 import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderAudio } from "@openroughcut/core/render-audio.js";
 import { run } from "@openroughcut/core/process.js";
+import { currentReview } from "./review-key.js";
+import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
 import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./agent.js";
 import { limitMessage } from "./agent-limit.js";
@@ -631,7 +633,9 @@ export async function runEditJob(job, { signal }) {
       if (reviewFirst) {
         step("review", "Проверяю раскладку графики");
         await buildCut(dir, { signal, onProgress: (message, percent) => step("render", message, percent) });
-        const review = await reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }).catch((error) => ({ status: "error", error }));
+        const review = await currentReview(dir, previewResolution(media), null, () =>
+          reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }))
+          .catch((error) => ({ status: "error", error }));
         if (review.status !== "fail" && review.status !== "error") passedReview = review;
         const sceneProblems = (await sceneCheck(dir, media.duration)).problems;
         const slides = weakTransitions(review.transitions);
@@ -645,7 +649,7 @@ export async function runEditJob(job, { signal }) {
             slides.length ? `Стыки полноэкранных сцен (cutroom gfx review):\n${slides.join("\n")}` : null,
             "Исправь план или его реализацию. Для v3 проверь cutroom scenes check. Обнови critique.md по задачам сцен. Запусти cutroom gfx check и cutroom gfx review и посмотри лист кадров. Остальное не меняй. Допиши в reply.md, что исправил.",
           ].filter(Boolean).join("\n\n");
-          passedReview = review.status === "fail" ? null : passedReview;
+          passedReview = null; // Another attempt can change layout even for a text-only failure.
           continue;
         }
       }
@@ -738,16 +742,17 @@ export async function runEditJob(job, { signal }) {
   // The author sees whether the graphics clear the face and captions; reuse the agent-loop check if nothing changed since.
   let layoutReview = null;
   if (graphicsResult) {
-    layoutReview = passedReview ?? await (async () => {
+    layoutReview = await currentReview(dir, previewSize, passedReview, () => {
       step("review", "Проверяю раскладку графики");
-      return reviewGraphics(dir, { duration: media.duration, size: previewSize, onProgress: (message) => step("review", message) }).catch(() => null);
-    })();
+      return reviewGraphics(dir, { duration: media.duration, size: previewSize, onProgress: (message) => step("review", message) });
+    }).catch(error => ({ status: "error", checkedAt: null, error: error.message }));
   }
   await writeJson(path.join(dir, "build.json"), {
     agent,
     agentRun,
+    stageUsage: agentRun ? await stageUsage(path.join(dir, "agent.log")).catch(() => null) : null,
     pack: packInfo,
-    layoutReview: layoutReview ? { status: layoutReview.status, checkedAt: layoutReview.checkedAt } : null,
+    layoutReview: layoutReview ? { status: layoutReview.status, checkedAt: layoutReview.checkedAt, key: layoutReview.key, error: layoutReview.error } : null,
     analysisReused: prepared.reused,
     asr: prepared.asr,
     dictionary: { applied, proposed: proposals.proposed.map((e) => e.id), activated: proposals.active.map((e) => e.id), errors: proposals.errors },
@@ -764,7 +769,7 @@ export async function runEditJob(job, { signal }) {
   const extras = `${graphicsResult ? ` Графика: ${graphicsResult.overlays} элементов.` : ""}${soundSummary ? ` Звук: ${soundSummary}.` : ""}${loudness}${spent}`;
   const warnings = placed?.warnings?.length ? `\nПроверка монтажа: ${placed.warnings.join("; ")}` : "";
   const layoutIssues = layoutReview?.overlays?.filter((o) => o.status !== "pass") ?? [];
-  const layoutNote = layoutIssues.length
+  const layoutNote = layoutReview?.status === "error" ? "\nНе удалось проверить итоговую раскладку: " + layoutReview.error : layoutIssues.length
     ? `\nПроверка раскладки: ${layoutIssues.map((o) => `${o.id} — ${[...new Set(o.samples.flatMap((sample) => sample.problems))].join("; ")}`).join("; ")}`
     : "";
   const words = (count) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? "раз" : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? "раза" : "раз"}`;

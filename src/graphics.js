@@ -4,6 +4,7 @@
 //   graphics.json        theme, captions, overlays, audio — written by the agent
 //   custom/<Name>.tsx    optional components written by the agent
 //   graphics.placed.json overlays on program time (for the UI timeline)
+import { selectScenes } from "./scene-review.js";
 import { inspectPresenter, markPresenters, presenterFrames } from "./presenter.js";
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
@@ -803,17 +804,20 @@ async function checkPresenter(o, plan, prepared, work, entry) {
  * frame, measure it, and compare with the face, the captions and the platform
  * safe zone. Also renders a contact sheet of the graphics over the video.
  */
-export async function reviewGraphics(dir, { duration, size, onProgress = () => {} }) {
+export async function reviewGraphics(dir, { duration, size, sceneId = null, onProgress = () => {} }) {
   const prepared = await prepareGraphics(dir, duration);
   if (!prepared) throw new Error("Нет graphics.json.");
   const { width, height } = size;
   const u = Math.min(width, height) / 1080;
   const safe = safeArea(width, height);
-  const work = path.join(dir, "frames", "review");
+  const scenes = selectScenes(await sceneRanges(dir, prepared), sceneId);
+  const base = sceneId ? "frames/local/" + sceneId : "frames";
+  const work = path.join(dir, base, "review");
   await rm(work, { recursive: true, force: true });
-  for (const name of await readdir(path.join(dir, "frames")).catch(() => [])) if (/^(scenes|review)-sheet-\d+\.jpg$/.test(name)) await rm(path.join(dir, "frames", name), { force: true });
+  for (const name of await readdir(path.join(dir, base)).catch(() => [])) if (/^(scenes|review)-sheet-\d+\.jpg$/.test(name)) await rm(path.join(dir, base, name), { force: true });
   await mkdir(work, { recursive: true });
-  const checked = prepared.overlays.filter((o) => o.type !== "zoom");
+  const checked = prepared.overlays.filter(o => o.type !== "zoom" &&
+    (!sceneId || scenes.some(s => s.from < o.to && o.from < s.to)));
   const report = { checkedAt: new Date().toISOString(), size, camera: prepared.camera, faces: prepared.faces.length > 0, overlays: [], sheets: [] };
 
   // Every still of the review is known up front and drawn in one render.
@@ -822,7 +826,7 @@ export async function reviewGraphics(dir, { duration, size, onProgress = () => {
   const captioned = Boolean(prepared.graphics.captions);
   const plans = checked.map((o, i) => {
     const length = o.to - o.from;
-    const still = `frames/review/full-${String(i + 1).padStart(2, "0")}.png`;
+    const still = `${base}/review/full-${String(i + 1).padStart(2, "0")}.png`;
     shoot(o.from + Math.round(length * 0.5), path.join(dir, still));
     if (o.type === "video" && o.props.presenter === true && (o.props.position ?? "full") === "full") {
       const presenter = presenterFrames(o, prepared.overlays, prepared.timeline, prepared.fps);
@@ -838,7 +842,6 @@ export async function reviewGraphics(dir, { duration, size, onProgress = () => {
     }) };
   });
   // Scenes in motion: start, middle and end of each, a row per scene.
-  const scenes = await sceneRanges(dir, prepared);
   scenes.forEach((scene, i) => [0.12, 0.5, 0.9].forEach((share, j) =>
     shoot(scene.from + Math.round((scene.to - scene.from) * share), path.join(work, `scene-${String(i * 3 + j + 1).padStart(3, "0")}.png`))));
   // What survives each back-to-back boundary between full-frame scenes.
@@ -912,20 +915,25 @@ export async function reviewGraphics(dir, { duration, size, onProgress = () => {
     const portrait = height > width;
     const cols = Math.min(portrait ? 4 : 2, report.overlays.length);
     const rows = Math.min(3, Math.ceil(report.overlays.length / cols));
-    const sheet = path.join(dir, "frames", "review-sheet-%d.jpg");
+    const sheet = path.join(dir, base, "review-sheet-%d.jpg");
     await promisify(execFile)("ffmpeg", ["-v", "error", "-y", "-framerate", "1", "-i", path.join(work, "full-%02d.png"),
       "-vf", `scale=${portrait ? -2 : 640}:${portrait ? 640 : -2},tile=${cols}x${rows}:padding=12:margin=12:color=white`, "-q:v", "3", sheet]);
-    report.sheets = (await readdir(path.join(dir, "frames"))).filter((name) => /^review-sheet-\d+\.jpg$/.test(name)).sort().map((name) => `frames/${name}`);
+    report.sheets = (await readdir(path.join(dir, base))).filter((name) => /^review-sheet-\d+\.jpg$/.test(name)).sort().map((name) => `${base}/${name}`);
   }
   if (report.scenes?.length) {
     const portrait = height > width;
     const rows = Math.min(portrait ? 3 : 4, report.scenes.length);
     await promisify(execFile)("ffmpeg", ["-v", "error", "-y", "-framerate", "1", "-i", path.join(work, "scene-%03d.png"),
-      "-vf", `scale=${portrait ? -2 : 560}:${portrait ? 560 : -2},tile=3x${rows}:padding=10:margin=10:color=white`, "-q:v", "3", path.join(dir, "frames", "scenes-sheet-%d.jpg")]);
-    report.sceneSheets = (await readdir(path.join(dir, "frames"))).filter((name) => /^scenes-sheet-\d+\.jpg$/.test(name)).sort().map((name) => `frames/${name}`);
+      "-vf", `scale=${portrait ? -2 : 560}:${portrait ? 560 : -2},tile=3x${rows}:padding=10:margin=10:color=white`, "-q:v", "3", path.join(dir, base, "scenes-sheet-%d.jpg")]);
+    report.sceneSheets = (await readdir(path.join(dir, base))).filter((name) => /^scenes-sheet-\d+\.jpg$/.test(name)).sort().map((name) => `${base}/${name}`);
   }
   report.status = report.overlays.some((o) => o.status === "fail") ? "fail" : report.camera.warnings.length || report.overlays.some((o) => o.status === "warn") ? "warn" : "pass";
-  await writeJson(path.join(dir, "gfx-review.json"), report);
+  if (sceneId) {
+    report.scope = sceneId;
+    for (const o of report.overlays) if (o.presenter?.sheets) {
+      o.presenter.sheets = o.presenter.sheets.map(f => f.replace("frames/", base + "/"));
+    }
+  } else await writeJson(path.join(dir, "gfx-review.json"), report);
   return report;
 }
 

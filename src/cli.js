@@ -5,6 +5,8 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { buildCut, ensureCutPieces, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
+import { inspectScene } from "./scene-review.js";
+import { stageUsage } from "./stage-usage.js";
 import { describeJoins } from "./timeline.js";
 import { prepareGraphics, readGraphics, renderIllustrationsSheet, renderMovesSheet, renderStills, reviewGraphics, weakTransitions } from "./graphics.js";
 import { checkDirection, ensureDirection } from "./direction.js";
@@ -15,7 +17,8 @@ import { generateImage, imagesSnapshot, listImages, REDO_LIMIT } from "./images.
 
 const HELP = `Инструменты монтажёра Cutroom. Запускать в папке версии.
 
-  cutroom cut                 собрать склейку из decisions.json и overrides.json:
+  cutroom review --scene ID   текст, лицо, отступы, кадры сцены и двух соседей, изменения ошибок
+  cutroom usage               расходы по попыткам и примерным этапам из agent.log\n  cutroom cut                 собрать склейку из decisions.json и overrides.json:
                               timeline.json сразу, видео out/cut.mp4 — в фоне;
                               печатает, что осталось
   cutroom frame <t> [t…]      кадры склейки без графики → frames/frame-<t>.jpg
@@ -82,6 +85,7 @@ async function needCutVideo(dir) {
 async function main([command, sub, ...rest]) {
   const dir = process.cwd();
   if (!command || command === "help" || command === "--help") return console.log(HELP);
+  if (command === "usage") return console.log(JSON.stringify(await stageUsage(path.join(dir, "agent.log")), null, 2));
   if (command === "scenes" && sub === "check") {
     await needCut(dir);
     if (!(await exists(path.join(dir, "scenes.json")))) throw new Error("Нет scenes.json. См. guide/direction.md.");
@@ -96,6 +100,34 @@ async function main([command, sub, ...rest]) {
   if ((command === "gfx" && ["check", "still", "review"].includes(sub)) ||
       (command === "clip" && ["render", "still"].includes(sub))) await ensureDirection(dir);
   const version = await loadVersion(dir);
+
+  if (command === "review") {
+    const [id] = rest;
+    if (sub !== "--scene" || !id || rest.length !== 1) throw new Error("cutroom review --scene ID");
+    await ensureDirection(dir);
+    await needCutVideo(dir);
+    const { width, height } = await readJson(path.join(dir, "out", "cut.json"));
+    const size = { width, height };
+    const result = await inspectScene(dir, id, size,
+      () => reviewGraphics(dir, { duration: version.media.duration, size, sceneId: id }),
+      async report => {
+        const check = await checkScenes(dir, await readGraphics(dir));
+        const slides = weakTransitions(report.transitions).map(s => s.replaceAll("frames/review/", "frames/local/" + id + "/review/"));
+        const relevant = s => !check.scenes.some(x => s.startsWith(x.id + ":")) ||
+          report.scenes.some(x => s.startsWith(x.id + ":"));
+        const issues = [...check.problems, ...slides, ...check.warnings.filter(relevant), ...report.camera.warnings];
+        if (!report.faces) issues.push("Нет замера лица. Проверь кадры вручную.");
+        for (const o of report.overlays) for (const s of o.samples) {
+          for (const msg of s.problems) issues.push(o.id + " " + s.seconds.toFixed(2) + " " + s.status + " " + msg);
+        }
+        return { scenes: report.scenes.map(s => s.id), issues: [...new Set(issues)],
+          images: [...(report.sceneSheets ?? []), ...report.overlays.flatMap(o => o.presenter?.sheets ?? [])],
+          failed: Boolean(slides.length || check.problems.length || report.status === "fail") };
+      });
+    console.log(JSON.stringify(result, null, 2));
+    if (result.failed) process.exitCode = 2;
+    return;
+  }
 
   if (command === "cut") {
     const result = await buildCut(dir, { render: false, onProgress: progressLine });
