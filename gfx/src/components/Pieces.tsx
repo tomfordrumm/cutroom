@@ -7,17 +7,20 @@ import { AbsoluteFill, OffthreadVideo, Sequence } from "remotion"
 import { isShaderKind } from "../library/shader-cuts"
 import { Transition } from "../library/transitions"
 import { ShaderCut } from "./ShaderCut"
-import type { PiecesVideo as Video, VideoPiece } from "../types"
+import type { Framing, PiecesVideo as Video, VideoPiece } from "../types"
 
 const fill = { width: "100%", height: "100%", objectFit: "cover" } as const
 
-/** A piece whose local frame 0 is composition frame `at`. */
-function Clip({ piece, at }: { piece: VideoPiece; at: number }) {
-  return <OffthreadVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} />
+/** A piece whose local frame 0 is composition frame `at`, closer when a punch cut framed it so. */
+function Clip({ piece, at, shot }: { piece: VideoPiece; at: number; shot?: Framing }) {
+  const video = <OffthreadVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} />
+  if (!shot) return video
+  return <AbsoluteFill style={{ transform: `scale(${shot.scale})`, transformOrigin: `${shot.x * 100}% ${shot.y * 100}%` }}>{video}</AbsoluteFill>
 }
 
-export function PiecesVideo({ video }: { video: Video }) {
+export function PiecesVideo({ video, framing = [] }: { video: Video; framing?: Framing[] }) {
   const { pieces, transitions } = video
+  const shot = new Map(framing.map((f) => [f.piece, f]))
   const into = new Map(transitions.map((t) => [t.a + 1, t]))
   const outOf = new Map(transitions.map((t) => [t.a, t]))
   return (
@@ -29,7 +32,7 @@ export function PiecesVideo({ video }: { video: Video }) {
         if (to <= from) return null
         return (
           <Sequence key={`p${i}`} from={from} durationInFrames={to - from} layout="none">
-            <AbsoluteFill><Clip piece={piece} at={from} /></AbsoluteFill>
+            <AbsoluteFill><Clip piece={piece} at={from} shot={shot.get(i)} /></AbsoluteFill>
           </Sequence>
         )
       })}
@@ -39,8 +42,8 @@ export function PiecesVideo({ video }: { video: Video }) {
             <ShaderCut kind={t.kind} a={pieces[t.a]} b={pieces[t.a + 1]} at={t.start} length={t.end - t.start} direction={t.direction} seed={t.seed} x={t.x} y={t.y} />
           ) : <Transition
             kind={t.kind}
-            from={<Clip piece={pieces[t.a]} at={t.start} />}
-            to={<Clip piece={pieces[t.a + 1]} at={t.start} />}
+            from={<Clip piece={pieces[t.a]} at={t.start} shot={shot.get(t.a)} />}
+            to={<Clip piece={pieces[t.a + 1]} at={t.start} shot={shot.get(t.a + 1)} />}
             start={0}
             end={t.end - t.start}
             direction={t.direction}

@@ -1,5 +1,6 @@
 // Input of the Cutroom composition. The worker builds it from graphics.json
 // (times in source seconds) and the version's timeline (program time).
+import type { MusicDuck } from "./duck"
 import type { ShaderKind } from "./library/shader-cuts"
 import type { Direction, TransitionKind } from "./library/transitions"
 
@@ -114,6 +115,9 @@ export type PieceTransition = {
 
 export type PiecesVideo = { pieces: VideoPiece[]; transitions: PieceTransition[] }
 
+/** A piece shown closer after a punch cut: composition frames [from, to), scale around (x, y) of the frame. */
+export type Framing = { piece: number; from: number; to: number; scale: number; x: number; y: number }
+
 export type MainProps = {
   videoUrl: string | null
   /** Pieces instead of the joined video; the sound then comes from `audioUrl`. */
@@ -128,9 +132,18 @@ export type MainProps = {
   words: Word[]
   overlays: PlacedOverlay[]
   faces: FaceSample[]
+  /** Close pieces after punch cuts; none in versions without them. */
+  framing?: Framing[]
   audio?: AudioTrack[]
+  /** How the music ducks under speech; null keeps the shape of versions made before it (gfx/src/duck.ts). */
+  musicDuck?: MusicDuck | null
   isolate?: Isolate | null
+  /** Which of the "Shots" this is: names the still in the layout check's log. */
+  shot?: number
 }
+
+/** One still of the "Shots" composition: a program frame, whole or one layer of it. */
+export type Shot = { frame: number; isolate?: Isolate | null }
 
 /** Pixel rectangle in composition coordinates. */
 export type Box = { x: number; y: number; w: number; h: number }

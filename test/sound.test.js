@@ -29,3 +29,23 @@ test("music has a level under speech and a higher one in pauses", () => {
 test("the master gain brings the voice to the target", () => {
   assert.equal(masterGainDb(-27.8, normalizeSound({})), 13.8);
 });
+
+test("new versions duck the music ahead of speech and bring it back slowly, in dB", async () => {
+  const { musicVolume, speechIntervals } = await import("../gfx/src/duck.ts");
+  const { MUSIC_DUCK } = await import("../src/sound.js");
+  const words = [{ start: 2, end: 2.4 }, { start: 2.5, end: 3 }, { start: 6, end: 6.5 }];
+  const spoken = speechIntervals(words, MUSIC_DUCK);
+  assert.deepEqual(spoken.map(([a, b]) => [Number(a.toFixed(2)), Number(b.toFixed(2))]), [[1.85, 3.35], [5.85, 6.85]]);
+  const at = (t, duck) => musicVolume(t, speechIntervals(words, duck ?? undefined), 0.1, 0.4, duck);
+  // Already down before the first word, at the bed under speech.
+  assert.equal(at(1.85, MUSIC_DUCK), 0.1);
+  assert.equal(at(2.7, MUSIC_DUCK), 0.1);
+  // Halfway through the release: the geometric middle, 0.2, not the linear 0.25.
+  assert.ok(Math.abs(at(3.35 + 0.4, MUSIC_DUCK) - 0.2) < 1e-9);
+  // The old ramp is back up 0.3 s after speech; the new one is still rising.
+  assert.ok(Math.abs(at(3.35 + 0.3, null) - 0.4) < 1e-9);
+  assert.ok(at(3.35 + 0.3, MUSIC_DUCK) < 0.2);
+  assert.ok(Math.abs(at(4.6, MUSIC_DUCK) - 0.4) < 1e-9);
+  // Going down for the next phrase starts 0.3 s ahead of it.
+  assert.ok(at(5.7, MUSIC_DUCK) < 0.4 && at(5.7, MUSIC_DUCK) > 0.1);
+});

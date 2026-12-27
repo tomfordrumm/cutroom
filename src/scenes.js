@@ -1,7 +1,7 @@
 // The scene map: a storyboard written before graphics.json.
 //
-// The agent first picks the video's visual thread (the recurring object the
-// story happens to), then describes every scene: what is on screen (show),
+// The agent first chooses the purpose of each beat and what links them
+// (object, example or cause), then describes what is on screen (show),
 // what the picture gives the viewer beyond the voice (adds), and the device
 // (the thing itself, an example, the author's metaphor, before/after, a
 // number, a process diagram, text). On-screen text is listed per scene.
@@ -10,7 +10,7 @@
 //   - one built-in template does not carry most of the video;
 //   - a phrase of three or more content words mostly spoken in the same
 //     moment is a retelling of the captions;
-//   - a scene shows at most MAX_WORDS words;
+//   - ordinary labels have a hard cap; reading scenes get a readability warning;
 //   - text in custom components must be declared in the map.
 // Scenes where the captions are hidden (typing the spoken text) are exempt
 // from the retelling and budget rules: there the text is the action.
@@ -26,11 +26,13 @@
 // many primitives fails the check.
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { sourceRangeToProgram } from "./timeline.js";
 import { loadVersion } from "./cut.js";
 import { isFullFrame } from "./graphics.js";
 import { versionPack } from "./packs.js";
+import { MAX_WORDS, SCENES_FORMAT, reviewDirection, isReadingScene } from "./direction.js";
 
-export const SCENES_FORMAT = "cutroom-scenes-v2";
+export { MAX_WORDS, SCENES_FORMAT };
 const LEGACY_FORMAT = "cutroom-scenes-v1";
 /** How a scene shows its idea, from the most to the least visual. */
 export const DEVICES = {
@@ -46,7 +48,6 @@ export const DEVICES = {
 const TEMPLATE_TYPES = new Set(["action", "fullscreen", "list", "stat"]);
 const TEMPLATE_SHARE = 0.5;
 const TEMPLATE_RUN = 3;
-export const MAX_WORDS = 10;
 const RETELL_MIN_WORDS = 3;
 const RETELL_SHARE = 0.6;
 const SPEECH_MARGIN = 1.5;
@@ -143,9 +144,10 @@ const FIELD_HINTS = {
   adds: "что картинка даёт зрителю сверх того, что он слышит",
 };
 
-function validScene(raw, index, problems, legacy) {
+function validScene(raw, index, problems, legacy, directed) {
   const where = `scenes[${index}]${raw?.id ? ` (${raw.id})` : ""}`;
   const scene = {
+    ...(directed ? { purpose: raw?.purpose, frame: raw?.frame, ...(raw?.reading != null ? { reading: raw.reading } : {}) } : {}),
     id: clean(raw?.id) || `s${index + 1}`,
     start: Number(raw?.start),
     end: Number(raw?.end),
@@ -159,9 +161,10 @@ function validScene(raw, index, problems, legacy) {
     carry: clean(raw?.carry),
   };
   if (!Number.isFinite(scene.start) || !Number.isFinite(scene.end) || scene.end <= scene.start) problems.push(`${where}: start/end — секунды исходника, start < end.`);
+  if (directed && scene.frame === "author") return scene;
   if (!legacy) {
     for (const key of ["show", "adds"]) if (!scene[key]) problems.push(`${where}: заполни ${key} — ${FIELD_HINTS[key]}.`);
-    if (!DEVICES[scene.device]) problems.push(`${where}: device — один из: ${Object.keys(DEVICES).join(", ")}.`);
+    if (!Object.hasOwn(DEVICES, scene.device)) problems.push(`${where}: device — один из: ${Object.keys(DEVICES).join(", ")}.`);
   }
   if (!scene.overlays.length) problems.push(`${where}: overlays — id элементов graphics.json, которые показывают эту сцену.`);
   return scene;
@@ -245,23 +248,33 @@ export function reviewDrawings(sources, { illustrations = 0 } = {}) {
  * Checks graphics against the scene map and the speech. `graphics` is the
  * validated graphics.json. Returns { problems, scenes }.
  */
-export function reviewScenes({ graphics, scenes: raw, speech, custom = [], pack = null, sources = [] }) {
+export function reviewScenes({ graphics, scenes: raw, speech, custom = [], pack = null, sources = [], timeline = null }) {
   const problems = [];
   const warnings = [];
   const drawings = reviewDrawings(sources, { illustrations: pack?.illustrations?.length ?? 0 });
   problems.push(...drawings.problems);
   warnings.push(...drawings.warnings);
   const needing = (graphics?.overlays ?? []).filter((o) => needsScene(o, pack));
-  if (!needing.length) return { problems, warnings, scenes: [] };
+  const directed = raw?.format === SCENES_FORMAT;
+  if (directed) {
+    const actualText = (graphics?.overlays ?? []).map((o) => ({ id: o.id, start: o.start, text: overlayText(o) }));
+    const plan = reviewDirection(raw, timeline, actualText);
+    problems.push(...plan.problems);
+    warnings.push(...plan.warnings);
+    if (!Array.isArray(raw.scenes)) return { problems, warnings, scenes: [] };
+  } else if (raw?.format && ![LEGACY_FORMAT, "cutroom-scenes-v2"].includes(raw.format)) {
+    problems.push("Неизвестный формат scenes.json.");
+  }
+  if (!directed && !needing.length) return { problems, warnings, scenes: [] };
   if (!raw) {
-    problems.push(`Нет scenes.json, а в graphics.json есть графика (${needing.map((o) => o.id).join(", ")}). Сначала напиши раскадровку: сквозной образ ролика, затем для каждой сцены — что на экране, что это даёт сверх голоса, приём и текст на экране.`);
+    problems.push(`Нет scenes.json, а в graphics.json есть графика (${needing.map((o) => o.id).join(", ")}). Составь план по guide/direction.md и выполни cutroom scenes check.`);
     return { problems, warnings, scenes: [] };
   }
   const list = Array.isArray(raw) ? raw : raw.scenes;
   if (!Array.isArray(list)) { problems.push("scenes.json: нужен массив scenes."); return { problems, warnings, scenes: [] }; }
   const legacy = !Array.isArray(raw) && raw.format === LEGACY_FORMAT;
-  const scenes = list.map((s, i) => validScene(s, i, problems, legacy));
-  if (!legacy && scenes.length >= 3 && !clean(raw?.thread)) {
+  const scenes = list.map((s, i) => validScene(s, i, problems, legacy, directed));
+  if (!legacy && !directed && scenes.length >= 3 && !clean(raw?.thread)) {
     problems.push("scenes.json: заполни thread — сквозной образ ролика (предмет или персонаж, с которым происходит история, и как он меняется). Если его правда нет, напиши почему.");
   }
   const sceneOf = new Map();
@@ -271,24 +284,33 @@ export function reviewScenes({ graphics, scenes: raw, speech, custom = [], pack 
   for (const overlay of needing) if (!sceneOf.has(overlay.id)) problems.push(`${overlay.id}: не входит ни в одну сцену scenes.json.`);
   const overlaysOf = (scene) => (graphics.overlays ?? []).filter((o) => scene.overlays.includes(o.id));
   if (!legacy) {
-    problems.push(...reviewVariety(scenes, overlaysOf));
+    problems.push(...reviewVariety(scenes.filter((s) => s.frame !== "author"), overlaysOf));
     const flow = reviewFlow(scenes, overlaysOf, pack);
     problems.push(...flow.problems);
     warnings.push(...flow.warnings);
   }
 
   for (const scene of scenes) {
+    if (scene.frame === "author") continue;
     const overlays = overlaysOf(scene);
     // Typing the spoken text with the captions hidden: there the text is the action.
     // The scene may also open the field or click a button before the typing starts.
     const typing = overlays.some((o) => o.props?.hideCaptions === true);
     const shown = [...new Set([...scene.text, ...overlays.flatMap(overlayText)])];
-    if (typing) continue;
+    const reading = directed && isReadingScene(scene) && ["thing", "example"].includes(scene.device)
+      && overlays.some((o) => ["custom", "pack", "chat", "image", "video"].includes(o.type))
+      && overlays.every((o) => !["title", "lowerThird", "stat", "list", "fullscreen", "callout"].includes(o.type));
+    if (scene.reading && !reading) problems.push(`${scene.id}: reading требует показа самого материала (thing/example), не плашки.`);
+    if (typing && !reading) continue;
     // A chat's messages are the interface itself: they count for the retelling check, not for the budget.
     const chatLines = new Set(overlays.filter((o) => o.type === "chat").flatMap((o) => (o.props?.messages ?? []).map((m) => clean(m?.text))));
     const own = [...new Set([...scene.text.filter((t) => !chatLines.has(t)), ...overlays.flatMap(budgetText)])];
     const count = own.reduce((sum, text) => sum + words(text).length, 0);
-    if (count > MAX_WORDS) problems.push(`${scene.id}: на экране ${count} слов, можно до ${MAX_WORDS}. Покажи это картинкой, а слова оставь голосу и субтитрам.`);
+    if (reading && count > MAX_WORDS) {
+      const range = timeline && sourceRangeToProgram(timeline.segments, scene.start, scene.end);
+      const seconds = range ? range.end - range.start : scene.end - scene.start;
+      warnings.push(`${scene.id}: ${count} слов материала за ${seconds.toFixed(1)} с. Проверь чтение на телефоне. Сохрани запрос и ответ, убери лишние элементы и раскрой текст по частям. Лимит плашки здесь не применяется.`);
+    } else if (count > MAX_WORDS) problems.push(`${scene.id}: на экране ${count} слов, можно до ${MAX_WORDS}. Покажи это картинкой, а слова оставь голосу и субтитрам.`);
     const from = Math.min(scene.start, ...overlays.map((o) => o.start)) - SPEECH_MARGIN;
     const to = Math.max(scene.end, ...overlays.map((o) => o.end)) + SPEECH_MARGIN;
     const spoken = new Set(speech.filter((w) => w.end >= from && w.start <= to).map((w) => w.stem));
@@ -326,13 +348,15 @@ export async function customSources(dir) {
  * The critic's note: critique.md names at least one weak spot the agent found
  * on the review sheets and what it changed. Required when there are scenes.
  */
-export async function critiqueProblems(dir, sceneCount) {
+export async function critiqueProblems(dir, sceneCount, scenes = []) {
   if (!sceneCount) return [];
   const text = await readFile(path.join(dir, "critique.md"), "utf8").catch(() => "");
   const bullets = text.split("\n").filter((line) => /^\s*(?:[-*•]|\d+[.)])\s+\S/.test(line));
-  if (!text.trim()) return ["Нет critique.md. После cutroom gfx review посмотри листы кадров как придирчивый зритель, который видит ролик впервые на телефоне, найди хотя бы одно слабое место, исправь его и запиши в critique.md (см. «Строгий критик» в AGENTS.md)."];
+  if (!text.trim()) return ["Нет critique.md. После cutroom gfx review посмотри листы кадров как придирчивый зритель, который видит ролик впервые на телефоне, проверь задачи сцен, исправь подтверждённые проблемы и запиши наблюдения в critique.md (см. «Строгий критик» в AGENTS.md)."];
   if (!bullets.length) return ["critique.md: запиши слабые места списком, по пункту на каждое: что не так, в какой сцене и что исправил."];
-  return [];
+  const reviewed = new Set(bullets.map((line) => line.match(/\[([^\]]+)\]\s+\S/)?.[1]));
+  const missed = scenes.filter((s) => s.purpose && !reviewed.has(s.id));
+  return missed.length ? [`critique.md: проверь по задаче и отметь пунктом [id] сцены ${missed.map((s) => s.id).join(", ")}.`] : [];
 }
 
 /** The scene check for a version folder, given its validated graphics. */
@@ -340,5 +364,7 @@ export async function checkScenes(dir, graphics) {
   const { packet } = await loadVersion(dir);
   let scenes;
   try { scenes = await readScenes(dir); } catch (error) { return { problems: [error.message], warnings: [], scenes: [] }; }
-  return reviewScenes({ graphics, scenes, speech: speechWords(packet), custom: await customText(dir), pack: await versionPack(dir), sources: await customSources(dir) });
+  const timeline = scenes?.format === SCENES_FORMAT
+    ? JSON.parse(await readFile(path.join(dir, "timeline.json"), "utf8")) : null;
+  return reviewScenes({ graphics, scenes, timeline, speech: speechWords(packet), custom: await customText(dir), pack: await versionPack(dir), sources: await customSources(dir) });
 }

@@ -3,8 +3,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { runsFromLog, totalTokens } from "./agent-usage.js";
-import { videoDir } from "./config.js";
+import { config, videoDir } from "./config.js";
 import { db, getSetting, now, setSetting } from "./db.js";
+import { detectPlan, monthRates, subscriptionSql } from "./subscription.js";
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS agent_runs (
@@ -46,8 +47,44 @@ const SUMS = `COUNT(*) AS runs,
   SUM(output_tokens) AS outputTokens, SUM(thinking_tokens) AS thinkingTokens,
   SUM(cost_usd) AS costUsd, SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) AS unpricedRuns`;
 
+const MONTH = "substr(COALESCE(started_at, finished_at), 1, 7)";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The Claude plan the prices are split by: the author's own figure
+ * (`claudePlanUsd`, e.g. part of a plan shared with other work), else the
+ * plan of the signed-in account. null when neither is known.
+ */
+export function subscriptionPlan() {
+  const own = Number(getSetting("claudePlanUsd", null));
+  if (own > 0) return { usd: own, name: null, auto: false };
+  const detected = detectPlan(config.paths.home);
+  return detected ? { ...detected, auto: true } : null;
+}
+
+/** The plan and each month's rate; `sums` adds subscriptionUsd to SUMS when there is a plan. */
+function subscriptionBasis(at = new Date()) {
+  const plan = subscriptionPlan();
+  if (!plan) return { plan: null, recentUsd: null, rate: null, sums: SUMS };
+  const months = Object.fromEntries(db.prepare(`SELECT ${MONTH} AS month, SUM(cost_usd) AS work FROM agent_runs WHERE cost_usd IS NOT NULL GROUP BY month`).all()
+    .map((row) => [row.month, row.work ?? 0]));
+  const since = new Date(at.getTime() - 30 * DAY_MS).toISOString();
+  const recentUsd = db.prepare("SELECT SUM(cost_usd) AS work FROM agent_runs WHERE COALESCE(started_at, finished_at) >= ?").get(since)?.work ?? 0;
+  const current = at.toISOString().slice(0, 7);
+  const rates = monthRates({ planUsd: plan.usd, months, recentUsd, current });
+  const price = subscriptionSql(rates, { month: MONTH });
+  return {
+    plan,
+    recentUsd: Math.round(recentUsd * 100) / 100,
+    rate: rates[current] ?? null,
+    sums: price ? `${SUMS}, SUM(${price}) AS subscriptionUsd` : `${SUMS}, SUM(cost_usd) AS subscriptionUsd`,
+  };
+}
+
+const money = (value) => (value == null ? null : Math.round(value * 10000) / 10000);
+
 function totals(row) {
-  if (!row || !row.runs) return { runs: 0, inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, thinkingTokens: 0, tokens: 0, costUsd: null, unpricedRuns: 0 };
+  if (!row || !row.runs) return { runs: 0, inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, thinkingTokens: 0, tokens: 0, costUsd: null, subscriptionUsd: null, unpricedRuns: 0 };
   const result = {
     runs: row.runs,
     inputTokens: row.inputTokens ?? 0,
@@ -55,7 +92,9 @@ function totals(row) {
     cacheReadTokens: row.cacheReadTokens ?? 0,
     outputTokens: row.outputTokens ?? 0,
     thinkingTokens: row.thinkingTokens ?? 0,
-    costUsd: row.costUsd == null ? null : Math.round(row.costUsd * 10000) / 10000,
+    costUsd: money(row.costUsd),
+    // Out of the plan; null without a known plan, then only the API price is shown.
+    subscriptionUsd: row.subscriptionUsd === undefined ? null : money(row.subscriptionUsd),
     unpricedRuns: row.unpricedRuns ?? 0,
   };
   return { ...result, tokens: totalTokens(result) };
@@ -63,27 +102,31 @@ function totals(row) {
 
 /** Per version and in total for one video. */
 export function videoUsage(videoId) {
-  const versions = Object.fromEntries(db.prepare(`SELECT version, ${SUMS} FROM agent_runs WHERE video_id = ? AND version IS NOT NULL GROUP BY version`).all(videoId)
+  const { sums } = subscriptionBasis();
+  const versions = Object.fromEntries(db.prepare(`SELECT version, ${sums} FROM agent_runs WHERE video_id = ? AND version IS NOT NULL GROUP BY version`).all(videoId)
     .map((row) => [row.version, totals(row)]));
-  return { total: totals(db.prepare(`SELECT ${SUMS} FROM agent_runs WHERE video_id = ?`).get(videoId)), versions };
+  return { total: totals(db.prepare(`SELECT ${sums} FROM agent_runs WHERE video_id = ?`).get(videoId)), versions };
 }
 
 /** Totals per video id, for the board. */
 export function usageByVideo() {
-  return new Map(db.prepare(`SELECT video_id, ${SUMS} FROM agent_runs GROUP BY video_id`).all().map((row) => [row.video_id, totals(row)]));
+  const { sums } = subscriptionBasis();
+  return new Map(db.prepare(`SELECT video_id, ${sums} FROM agent_runs GROUP BY video_id`).all().map((row) => [row.video_id, totals(row)]));
 }
 
-/** Everything: overall, per agent and model, per month and per video. */
+/** Everything: overall, per agent and model, per month and per video, and how the subscription price is split. */
 export function usageSummary() {
+  const { sums, plan, recentUsd, rate } = subscriptionBasis();
   return {
-    total: totals(db.prepare(`SELECT ${SUMS} FROM agent_runs`).get()),
-    byModel: db.prepare(`SELECT agent, model, ${SUMS} FROM agent_runs GROUP BY agent, model ORDER BY SUM(cost_usd) DESC`).all()
+    total: totals(db.prepare(`SELECT ${sums} FROM agent_runs`).get()),
+    byModel: db.prepare(`SELECT agent, model, ${sums} FROM agent_runs GROUP BY agent, model ORDER BY SUM(cost_usd) DESC`).all()
       .map((row) => ({ agent: row.agent, model: row.model, ...totals(row) })),
-    byMonth: db.prepare(`SELECT substr(COALESCE(started_at, finished_at), 1, 7) AS month, ${SUMS} FROM agent_runs GROUP BY month ORDER BY month DESC`).all()
+    byMonth: db.prepare(`SELECT ${MONTH} AS month, ${sums} FROM agent_runs GROUP BY month ORDER BY month DESC`).all()
       .map((row) => ({ month: row.month, ...totals(row) })),
-    videos: db.prepare(`SELECT v.id, v.title, v.stage, v.latest_version AS latestVersion, MAX(r.finished_at) AS lastRunAt, ${SUMS}
+    videos: db.prepare(`SELECT v.id, v.title, v.stage, v.latest_version AS latestVersion, MAX(r.finished_at) AS lastRunAt, ${sums}
       FROM videos v JOIN agent_runs r ON r.video_id = v.id GROUP BY v.id ORDER BY SUM(r.cost_usd) DESC`).all()
       .map(({ id, title, stage, latestVersion, lastRunAt, ...row }) => ({ id, title, stage, latestVersion, lastRunAt, ...totals(row) })),
+    subscription: { plan, recentUsd, rate },
   };
 }
 

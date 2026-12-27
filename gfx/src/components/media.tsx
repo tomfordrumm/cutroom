@@ -37,7 +37,7 @@ function Media({ kind, props, theme, u, width }: MediaProps) {
     const fade = Math.min(interpolate(frame, [0, 6], [0, 1], clamp), interpolate(frame, [durationInFrames - 6, durationInFrames], [1, 0], clamp))
     const push = kind === "image" && props.motion !== "none" ? interpolate(frame, [0, durationInFrames], [1, 1.06], clamp) : 1
     return (
-      <AbsoluteFill style={{ background: transparent ? "transparent" : fit === "contain" ? theme.background : "#000", opacity: transparent ? 1 : fade }}>
+      <AbsoluteFill style={{ background: transparent ? "transparent" : fit === "contain" ? theme.background : "#000", opacity: transparent || (kind === "video" && props.presenter === true) ? 1 : fade }}>
         <AbsoluteFill style={{ transform: `scale(${push})` }}>{element}</AbsoluteFill>
       </AbsoluteFill>
     )

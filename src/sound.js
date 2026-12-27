@@ -18,6 +18,10 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 
 export const SOUND_FORMAT = 1;
+// How the music ducks under speech (gfx/src/duck.ts), frozen into new versions:
+// down over 0.3 s so it is already low at the first word, back up over 0.8 s
+// so it does not pump between phrases. Versions without it keep the old ramp.
+export const MUSIC_DUCK = Object.freeze({ lead: 0.15, tail: 0.35, bridge: 0.8, attack: 0.3, release: 0.8 });
 // dB relative to the voice; the target is LUFS integrated.
 export const SOUND_DEFAULTS = { targetLufs: -14, sfxDb: -10, musicDb: -20, musicPauseDb: -12 };
 export const SOUND_LIMITS = {

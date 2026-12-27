@@ -37,6 +37,7 @@ import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderVideo } from "@openroughcut/core/render-video.js";
 import { storedSilences } from "./silences.js";
 import { measureLoudness } from "./sound.js";
+import { ensureSourceCopy, withSoundFrom } from "./source-copy.js";
 import { placeUnits, placeWords, segmentsFromKeeps } from "./timeline.js";
 import { wordCutOverrides } from "./word-cuts.js";
 
@@ -124,9 +125,13 @@ export async function readAnswer(dir, packet, duration, snapshot = null) {
   return { decisions, speech, overrides, reply };
 }
 
-// The preview cut is a working copy: a faster x264 preset at the same quality target.
-const previewRun = (command, args, options) => run(command, args.map((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? "veryfast" : arg)), options);
-const renderPreview = (input, output, options) => renderVideo(input, output, { ...options, runCommand: previewRun });
+// The preview cut is a working copy: a faster x264 preset at the same quality target, with a keyframe every
+// half a second or so: stills and the player jump around in it, and every jump decodes from the last keyframe.
+export const previewRun = (command, args, options) => run(command, args.flatMap((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? ["veryfast", "-g", "15"] : [arg])), options);
+
+/** The recording's copy at the preview size, or null to read the recording. */
+export const previewSource = ({ analysisDir, sourcePath, media }, { signal, onProgress = () => {} } = {}) =>
+  ensureSourceCopy(analysisDir, sourcePath, media, previewResolution(media), { signal, onProgress: (percent) => onProgress(`Готовлю запись для превью · ${percent}%`, percent) });
 
 const lockPath = (dir) => path.join(dir, "out", "cut.lock");
 const stampPath = (dir) => path.join(dir, "out", "cut.json");
@@ -213,6 +218,9 @@ async function renderCut(dir, cut, { signal, onProgress }) {
       if (/^\.cut\.mp4\..+\.partial\.mp4$/.test(name)) await rm(path.join(dir, "out", name), { force: true });
     }
     onProgress("Рендер склейки", 0);
+    // The picture from the recording's small copy, the sound from the recording.
+    const copy = await previewSource(cut.version, { signal, onProgress });
+    const renderPreview = (input, output, options) => renderVideo(copy ?? input, output, { ...options, runCommand: copy ? withSoundFrom(input, previewRun) : previewRun });
     await exportPlan(plan, {
       format: "mp4", inputPath: sourcePath, outputPath: cutPath, media, projectResolution: previewResolution(media), signal,
       dependencies: { renderVideo: renderPreview },
@@ -367,14 +375,15 @@ export async function startCutRender(dir, { fresh }) {
  * out/.cut-pieces until the plan or the size changes. Returns the folder.
  */
 export async function ensureCutPieces(dir, { signal, onProgress = () => {} } = {}) {
-  const { version: { sourcePath, media }, plan } = await buildCut(dir, { render: false, signal });
+  const { version, plan } = await buildCut(dir, { render: false, signal });
+  const { sourcePath, media } = version;
   const target = path.join(dir, "out", ".cut-pieces");
   const stamp = `${target}.json`;
   const key = hashOf({ keeps: plan.keeps, size: previewResolution(media) });
   if ((await readJsonOrNull(stamp))?.key === key && (await exists(path.join(target, "manifest.json")))) return target;
   await rm(stamp, { force: true });
   onProgress("Куски склейки для кадров перехода", 0);
-  await renderPieces(sourcePath, target, {
+  await renderPieces(await previewSource(version, { signal }) ?? sourcePath, target, {
     keeps: plan.keeps, media, projectResolution: previewResolution(media), signal, runCommand: previewRun,
     onProgress: ({ percent } = {}) => (percent == null ? null : onProgress(`Куски склейки · ${percent}%`, percent)),
   });

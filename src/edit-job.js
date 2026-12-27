@@ -28,15 +28,17 @@ import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./age
 import { limitMessage } from "./agent-limit.js";
 import { config, versionName, videoDir } from "./config.js";
 import { addMessage, db, getSetting, getVideo, messageAttachments, now, updateJob, updateVideo } from "./db.js";
-import { buildCut, exists, previewResolution, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
+import { buildCut, exists, previewResolution, previewRun, previewSource, readAnswer, readJson, shortSideResolution, stopCutRender, writeJson } from "./cut.js";
 import { detectFaces, facesSummary } from "./faces.js";
 import { customComponents, graphicsMediaRefs, readGraphics, renderGraphicsVideo, reviewGraphics, safeArea, validateGraphics, weakTransitions } from "./graphics.js";
 import { assetsDir, freezeMedia, listAssets, listLibrary, mediaMarkdown, versionVideoId } from "./library.js";
 import { DEFAULT_PACK, resolvePack, snapshotPack, versionPack } from "./packs.js";
 import { activeEntries, dictionaryMarkdown, ingestProposals, packetWithDictionary, whisperPrompt } from "./dictionary.js";
 import { ensureModels, whisperModelId } from "./models.js";
-import { masterAudio, masterGainDb, measureLoudness, normalizeSound } from "./sound.js";
-import { checkScenes, critiqueProblems } from "./scenes.js";
+import { masterAudio, masterGainDb, measureLoudness, MUSIC_DUCK, normalizeSound } from "./sound.js";
+import { ensureSourceCopy } from "./source-copy.js";
+import { ensureDirection, SCENES_FORMAT } from "./direction.js";
+import { checkScenes, critiqueProblems, readScenes } from "./scenes.js";
 import { enginesSnapshot, engineGuide, HYPERFRAMES } from "./engines.js";
 import { ingestRemember } from "./proposals.js";
 import { recordRun } from "./usage.js";
@@ -121,51 +123,65 @@ async function prepareAnalysis(videoId, sourcePath, { signal, step }) {
   step("analyze", "Читаю звук и ищу паузы");
   const media = await probeMedia(sourcePath, { signal });
   const measured = await measureSilences(sourcePath, media, settings, { signal });
-  const prompt = whisperPrompt(activeEntries(videoId));
-  const asrStarted = Date.now();
-  // Whisper hears exactly what it heard before adaptive pauses: nothing is lost before it transcribes.
-  const heard = await analyze(sourcePath, settings, {
-    signal,
-    media,
-    models,
-    whisper: { prompt, threads: config.whisperThreads },
-    dependencies: { detectSilences: storedSilences(measured.fixed) },
-    onProgress: ({ message, percent }) => step("analyze", message, percent),
-  });
-  const silences = settleSilences(measured.choice, measured, {
-    transcript: heard.transcription, duration: media.duration, minimumSilence: settings.minimumSilence, shortest: measured.shortest, levels: measured.levels, times: measured.times,
-  });
-  // Sounds without words follow the pauses the cut will use, as `cutroom cut` recomputes them.
-  const analysis = silences.method === "fixed" ? heard : await analyze(sourcePath, { ...settings, thresholdDb: silences.thresholdDb }, {
-    signal,
-    media,
-    models,
-    speech: { transcript: heard.transcription, textEdits: heard.textEdits },
-    dependencies: { detectSilences: storedSilences(silences.ranges) },
-  });
-  const packet = buildReviewPacket({
-    inputPath: sourcePath,
-    fingerprint,
-    media,
-    transcript: analysis.transcription,
-    textEdits: analysis.textEdits,
-    applied: analysis.appliedTextEdits,
-    settings: { duplicateMode: settings.duplicateMode, textConfidence: settings.textConfidence ?? 0.9 },
-    reviewPath: "review.json",
-    outputPath: null,
-    applyCommand: "Cutroom применяет decisions.json сам после завершения агента",
-  });
-  const sounds = (analysis.nonVerbal?.candidates ?? []).map(({ start, end, applied, removedText, confidence }) => ({
-    start, end, applied: Boolean(applied), removedText: removedText || null, confidence: confidence ?? null,
-  }));
-  await writeJson(mediaPath, media);
-  await writeJson(soundsPath, sounds);
-  await writeJson(silencesPath, silences);
-  const faces = await ensureFaces(dir, sourcePath, media, { signal, step });
-  const asr = { model, prompt, threads: config.whisperThreads, seconds: Math.round((Date.now() - asrStarted) / 1000) };
-  await writeJson(path.join(dir, "asr.json"), asr);
-  await writeJson(packetPath, packet);
-  return { dir, packet, media, sounds, silences, faces, fingerprint, settings, asr, reused: false };
+  // The picture is prepared while Whisper listens; its progress shows once Whisper is done.
+  let listening = true;
+  const looking = new AbortController();
+  const stopLooking = () => looking.abort();
+  signal?.addEventListener("abort", stopLooking, { once: true });
+  const facesReady = ensureFaces(dir, sourcePath, media, { signal: looking.signal, step: (...args) => { if (!listening) step(...args); } });
+  facesReady.catch(() => {});
+  try {
+    const prompt = whisperPrompt(activeEntries(videoId));
+    const asrStarted = Date.now();
+    // Whisper hears exactly what it heard before adaptive pauses: nothing is lost before it transcribes.
+    const heard = await analyze(sourcePath, settings, {
+      signal,
+      media,
+      models,
+      whisper: { prompt, threads: config.whisperThreads },
+      dependencies: { detectSilences: storedSilences(measured.fixed) },
+      onProgress: ({ message, percent }) => step("analyze", message, percent),
+    });
+    const silences = settleSilences(measured.choice, measured, {
+      transcript: heard.transcription, duration: media.duration, minimumSilence: settings.minimumSilence, shortest: measured.shortest, levels: measured.levels, times: measured.times,
+    });
+    // Sounds without words follow the pauses the cut will use, as `cutroom cut` recomputes them.
+    const analysis = silences.method === "fixed" ? heard : await analyze(sourcePath, { ...settings, thresholdDb: silences.thresholdDb }, {
+      signal,
+      media,
+      models,
+      speech: { transcript: heard.transcription, textEdits: heard.textEdits },
+      dependencies: { detectSilences: storedSilences(silences.ranges) },
+    });
+    const packet = buildReviewPacket({
+      inputPath: sourcePath,
+      fingerprint,
+      media,
+      transcript: analysis.transcription,
+      textEdits: analysis.textEdits,
+      applied: analysis.appliedTextEdits,
+      settings: { duplicateMode: settings.duplicateMode, textConfidence: settings.textConfidence ?? 0.9 },
+      reviewPath: "review.json",
+      outputPath: null,
+      applyCommand: "Cutroom применяет decisions.json сам после завершения агента",
+    });
+    const sounds = (analysis.nonVerbal?.candidates ?? []).map(({ start, end, applied, removedText, confidence }) => ({
+      start, end, applied: Boolean(applied), removedText: removedText || null, confidence: confidence ?? null,
+    }));
+    await writeJson(mediaPath, media);
+    await writeJson(soundsPath, sounds);
+    await writeJson(silencesPath, silences);
+    listening = false;
+    step("faces", "Ищу лицо в кадре");
+    const faces = await facesReady;
+    const asr = { model, prompt, threads: config.whisperThreads, seconds: Math.round((Date.now() - asrStarted) / 1000) };
+    await writeJson(path.join(dir, "asr.json"), asr);
+    await writeJson(packetPath, packet);
+    return { dir, packet, media, sounds, silences, faces, fingerprint, settings, asr, reused: false };
+  } finally {
+    signal?.removeEventListener("abort", stopLooking);
+    stopLooking();
+  }
 }
 
 /** Face track once per recording, next to the analysis. A failure leaves graphics unchecked, not the edit. */
@@ -174,7 +190,8 @@ async function ensureFaces(dir, sourcePath, media, { signal, step }) {
   if (await exists(file)) return readJson(file);
   step("faces", "Ищу лицо в кадре", 0);
   try {
-    const faces = await detectFaces(sourcePath, media, { signal, onProgress: (percent) => step("faces", "Ищу лицо в кадре", percent) });
+    const copy = await ensureSourceCopy(dir, sourcePath, media, previewResolution(media), { signal, onProgress: (percent) => step("faces", "Готовлю запись для превью", percent) });
+    const faces = await detectFaces(copy ?? sourcePath, media, { signal, onProgress: (percent) => step("faces", "Ищу лицо в кадре", percent) });
     await writeJson(file, faces);
     return faces;
   } catch (error) {
@@ -358,6 +375,8 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
     output: {
       decisions: "decisions.json",
       overrides: "overrides.json",
+      scenes: "scenes.json",
+      scenesFormat: SCENES_FORMAT,
       graphics: "graphics.json",
       reply: "reply.md",
       dictionary: "dictionary.json",
@@ -374,6 +393,7 @@ async function previousVersion(video) {
   const load = async (name) => (await exists(path.join(dir, name)) ? readJson(path.join(dir, name)) : null);
   return {
     number: video.latest_version,
+    scenesFormat: (await load("scenes.json"))?.format ?? null,
     decisions: await load("decisions.json"),
     overrides: await load("overrides.json"),
     graphics: await load("graphics.json"),
@@ -385,7 +405,7 @@ async function previousVersion(video) {
 async function inheritPrevious(video, dir) {
   if (!video.latest_version) return;
   const from = path.join(videoDir(video.id), "versions", versionName(video.latest_version));
-  for (const name of ["decisions.json", "overrides.json", "graphics.json"]) {
+  for (const name of ["decisions.json", "overrides.json", "graphics.json", "scenes.json"]) {
     if (await exists(path.join(from, name))) await copyFile(path.join(from, name), path.join(dir, name));
   }
   // Volumes of a version made before loudness settings were linear; here they would be multipliers.
@@ -513,7 +533,7 @@ export async function runEditJob(job, { signal }) {
     entries = context.dictionary ?? entries;
     ({ packet, applied } = packetWithDictionary(prepared.packet, entries));
   } else {
-    context = { sourcePath, analysisDir: prepared.dir, settings, media, fingerprint, dictionary: entries, sound: normalizeSound(getSetting("sound", {})), wordCuts: wordCutsSettings() };
+    context = { sourcePath, analysisDir: prepared.dir, settings, media, fingerprint, dictionary: entries, sound: { ...normalizeSound(getSetting("sound", {})), duck: MUSIC_DUCK }, wordCuts: wordCutsSettings() };
     await writeJson(path.join(dir, "context.json"), context);
   }
 
@@ -593,13 +613,22 @@ export async function runEditJob(job, { signal }) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
         answer = await validateVersion(dir, packet, media.duration);
+        await ensureDirection(dir);
       } catch (error) {
         if (attempt === 2 || /завершился с кодом/.test(error.message)) throw error;
-        prompt = `${basePrompt}\n\nПредыдущий ответ не прошёл проверку: ${error.message}\nИсправь файлы ответа и проверь их командами cutroom cut и cutroom gfx check.`;
+        prompt = `${basePrompt}\n\nПредыдущий ответ не прошёл проверку: ${error.message}\nИсправь файлы ответа и проверь склейку, план (cutroom scenes check для v3) и графику, если она есть.`;
         continue;
       }
       // Graphics: the core checks the layout itself; one more pass for the agent if it covers the face or captions.
-      if (attempt === 1 && (await readGraphics(dir))) {
+      const reviewFirst = attempt === 1 && await readGraphics(dir);
+      if (attempt === 1 && !reviewFirst) {
+        const { problems } = await sceneCheck(dir, media.duration);
+        if (problems.length) {
+          prompt = basePrompt + "\nИсправь карту сцен и проверку по задачам. " + problems.join("\n");
+          continue;
+        }
+      }
+      if (reviewFirst) {
         step("review", "Проверяю раскладку графики");
         await buildCut(dir, { signal, onProgress: (message, percent) => step("render", message, percent) });
         const review = await reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }).catch((error) => ({ status: "error", error }));
@@ -614,7 +643,7 @@ export async function runEditJob(job, { signal }) {
             layout ? `Проверка раскладки (cutroom gfx review) нашла ошибки:\n${layout}` : null,
             sceneProblems.length ? `Карта сцен и текст на экране (cutroom gfx check):\n${sceneProblems.join("\n")}` : null,
             slides.length ? `Стыки полноэкранных сцен (cutroom gfx review):\n${slides.join("\n")}` : null,
-            "Исправь scenes.json, graphics.json или компоненты, запусти cutroom gfx check и cutroom gfx review и посмотри лист кадров. Остальное не меняй. Допиши в reply.md, что исправил.",
+            "Исправь план или его реализацию. Для v3 проверь cutroom scenes check. Обнови critique.md по задачам сцен. Запусти cutroom gfx check и cutroom gfx review и посмотри лист кадров. Остальное не меняй. Допиши в reply.md, что исправил.",
           ].filter(Boolean).join("\n\n");
           passedReview = review.status === "fail" ? null : passedReview;
           continue;
@@ -658,7 +687,7 @@ export async function runEditJob(job, { signal }) {
     step("graphics", "Рендер графики", 0);
     // Transitions on the joins: the preview, like the final, is drawn from pieces.
     const split = wantsPieces(previewGraphics)
-      ? await renderSplit(dir, "preview", { sourcePath: cut.version.sourcePath, keeps: plan.keeps, media, size: previewSize, fast: true, signal, onProgress: ({ percent }) => step("graphics", `Куски видео · ${percent}%`, percent) })
+      ? await renderSplit(dir, "preview", { sourcePath: cut.version.sourcePath, picture: await previewSource(cut.version, { signal }), keeps: plan.keeps, media, size: previewSize, fast: true, signal, onProgress: ({ percent }) => step("graphics", `Куски видео · ${percent}%`, percent) })
       : null;
     try {
       graphicsResult = await renderGraphicsVideo(dir, {
@@ -682,7 +711,7 @@ export async function runEditJob(job, { signal }) {
   await writeJson(path.join(dir, "out", "report.json"), report);
 
   const placed = graphicsResult ? await readJson(path.join(dir, "graphics.placed.json")) : null;
-  const sceneResult = graphicsResult ? await sceneCheck(dir, media.duration) : null;
+  const sceneResult = (graphicsResult || await exists(path.join(dir, "scenes.json"))) ? await sceneCheck(dir, media.duration) : null;
   // What actually sounds after the cut (an effect on a cut moment is dropped with a warning).
   if (placed?.audio) soundSummary = soundNote(placed.audio);
   await writeJson(path.join(dir, "edit.json"), {
@@ -733,7 +762,7 @@ export async function runEditJob(job, { signal }) {
   const loudness = sound?.voiceLufs != null ? ` Громкость: голос ${fmtDb(sound.voiceLufs)} → ${fmtDb(sound.outputLufs ?? sound.settings.targetLufs)} LUFS.` : "";
   const spent = agentRun?.usage ? ` Агент: ${usageLine(agentRun.usage)}.` : "";
   const extras = `${graphicsResult ? ` Графика: ${graphicsResult.overlays} элементов.` : ""}${soundSummary ? ` Звук: ${soundSummary}.` : ""}${loudness}${spent}`;
-  const warnings = placed?.warnings?.length ? `\nНе показано: ${placed.warnings.join("; ")}` : "";
+  const warnings = placed?.warnings?.length ? `\nПроверка монтажа: ${placed.warnings.join("; ")}` : "";
   const layoutIssues = layoutReview?.overlays?.filter((o) => o.status !== "pass") ?? [];
   const layoutNote = layoutIssues.length
     ? `\nПроверка раскладки: ${layoutIssues.map((o) => `${o.id} — ${[...new Set(o.samples.flatMap((sample) => sample.problems))].join("; ")}`).join("; ")}`
@@ -755,10 +784,10 @@ export async function runEditJob(job, { signal }) {
 async function sceneCheck(dir, duration) {
   try {
     const raw = await readGraphics(dir);
-    if (!raw) return { problems: [], scenes: [] };
-    const graphics = validateGraphics(raw, { duration, custom: await customComponents(dir), pack: await versionPack(dir), media: { videoId: await versionVideoId(dir), versionDir: dir } });
+    if (!raw && (await readScenes(dir))?.format !== SCENES_FORMAT) return { problems: [], scenes: [] };
+    const graphics = !raw ? { overlays: [] } : validateGraphics(raw, { duration, custom: await customComponents(dir), pack: await versionPack(dir), media: { videoId: await versionVideoId(dir), versionDir: dir } });
     const result = await checkScenes(dir, graphics);
-    return { ...result, problems: [...result.problems, ...(await critiqueProblems(dir, result.scenes.length))] };
+    return { ...result, problems: [...result.problems, ...(await critiqueProblems(dir, result.scenes.length, result.scenes))] };
   } catch (error) {
     return { problems: [error.message], scenes: [] };
   }
@@ -802,19 +831,21 @@ async function master(file, settings, voiceLufs, { signal, step = () => {} }) {
   return { settings, voiceLufs, gainDb, outputLufs: output?.lufs ?? null, outputPeak: output?.peak ?? null };
 }
 
-/** graphics.json asks for transitions on the author's joins: the video then goes as pieces with handles. */
-const wantsPieces = (graphics) => (graphics?.cuts ?? []).length > 0;
+/**
+ * graphics.json asks for transitions on the author's joins: the video then goes as pieces with handles.
+ * A punch is no transition: the joined video takes it.
+ */
+const wantsPieces = (graphics) => (graphics?.cuts ?? []).some((cut) => cut?.kind !== "punch");
 
 /**
  * The author's video as pieces with handles plus the joined voice, under
  * out/.<name>-pieces and out/.<name>-voice.m4a: what renderGraphicsVideo takes
- * as `baseVideo`. `fast` is the preview's x264 preset. remove() deletes both.
+ * as `baseVideo`. `fast` is the preview's x264 preset, `picture` the recording's small copy to read it from. remove() deletes both.
  */
-async function renderSplit(dir, name, { sourcePath, keeps, media, size, fast = false, signal, onProgress }) {
+async function renderSplit(dir, name, { sourcePath, picture = null, keeps, media, size, fast = false, signal, onProgress }) {
   const pieces = path.join(dir, "out", `.${name}-pieces`);
   const voice = path.join(dir, "out", `.${name}-voice.m4a`);
-  const runCommand = fast ? (command, args, options) => run(command, args.map((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? "veryfast" : arg)), options) : run;
-  await renderPieces(sourcePath, pieces, { keeps, media, projectResolution: size, signal, onProgress, runCommand });
+  await renderPieces(picture ?? sourcePath, pieces, { keeps, media, projectResolution: size, signal, onProgress, runCommand: fast ? previewRun : run });
   await renderAudio(sourcePath, voice, { keeps: keepsToSeconds(keeps, media.frameRate), media, format: "m4a", processing: { preset: "off" }, signal });
   return { baseVideo: { pieces, voice }, remove: async () => { await rm(pieces, { recursive: true, force: true }); await unlink(voice).catch(() => {}); } };
 }

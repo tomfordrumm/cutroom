@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { buildCut, ensureCutPieces, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
 import { describeJoins } from "./timeline.js";
 import { prepareGraphics, readGraphics, renderIllustrationsSheet, renderMovesSheet, renderStills, reviewGraphics, weakTransitions } from "./graphics.js";
+import { checkDirection, ensureDirection } from "./direction.js";
 import { checkScenes } from "./scenes.js";
 import { checkClip, clipStills, listClips, newClip, refreshLook, renderClip, runInClip } from "./clips.js";
 import { enabledEngines } from "./engines.js";
@@ -18,6 +19,7 @@ const HELP = `Инструменты монтажёра Cutroom. Запуска�
                               timeline.json сразу, видео out/cut.mp4 — в фоне;
                               печатает, что осталось
   cutroom frame <t> [t…]      кадры склейки без графики → frames/frame-<t>.jpg
+  cutroom scenes check        проверить замысел по scenes.json и timeline.json до графики
   cutroom gfx check           проверить graphics.json и показать, где окажется графика
   cutroom gfx still <t> [t…]  кадры с графикой → frames/gfx-<t>.png (на стыке — с переходом)
   cutroom gfx review          проверить раскладку каждого элемента: лицо, субтитры,
@@ -80,7 +82,19 @@ async function needCutVideo(dir) {
 async function main([command, sub, ...rest]) {
   const dir = process.cwd();
   if (!command || command === "help" || command === "--help") return console.log(HELP);
+  if (command === "scenes" && sub === "check") {
+    await needCut(dir);
+    if (!(await exists(path.join(dir, "scenes.json")))) throw new Error("Нет scenes.json. См. guide/direction.md.");
+    const { problems, warnings } = await checkDirection(dir);
+    for (const issue of problems) console.log("! " + issue);
+    for (const warning of warnings) console.log("? " + warning);
+    if (problems.length) process.exitCode = 2;
+    else console.log("Структура плана проверена. Сверь замысел каждой сцены с её задачей по guide/direction.md.");
+    return;
+  }
   if (!(await exists(path.join(dir, "context.json")))) throw new Error("Здесь нет context.json: запускайте в папке версии.");
+  if ((command === "gfx" && ["check", "still", "review"].includes(sub)) ||
+      (command === "clip" && ["render", "still"].includes(sub))) await ensureDirection(dir);
   const version = await loadVersion(dir);
 
   if (command === "cut") {
@@ -148,7 +162,11 @@ async function main([command, sub, ...rest]) {
       const where = a.type === "music" ? `${fmt(a.programStart)}–${fmt(a.programEnd)} склейки ← ${a.start}–${a.end} исходника, громкость ${raw.volume ?? 1}/${raw.pauseVolume ?? 1} от уровня автора (речь/пауза)` : `${fmt(a.programStart)} склейки ← ${a.at} исходника, громкость ${raw.volume ?? 1} от уровня автора`;
       console.log(`  ${a.id} ${a.type}: ${where}  ${a.file}`);
     }
-    for (const j of prepared.joins) console.log(`  переход ${j.kind}${j.role ? ` (${j.role})` : ""}: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${j.seconds} с; кадр перехода — cutroom gfx still ${j.programAt.toFixed(2)}`);
+    for (const j of prepared.joins) {
+      if (j.kind !== "punch") { console.log(`  переход ${j.kind}${j.role ? ` (${j.role})` : ""}: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${j.seconds} с; кадр перехода — cutroom gfx still ${j.programAt.toFixed(2)}`); continue; }
+      const close = prepared.framing.find((f) => f.piece === j.a + 1);
+      console.log(`  punch: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${close ? `крупнее в ${close.scale} раза до ${fmt(close.end)}, центр ${close.x}, ${close.y}` : "обратно на общий план"}; кадр — cutroom gfx still ${(j.programAt + 0.1).toFixed(2)}`);
+    }
     for (const warning of prepared.warnings) console.log(`  ! ${warning}`);
     // A clip shorter than its place in the cut ends early and leaves an empty frame.
     const clips = Object.fromEntries((await listClips(dir)).map((c) => [c.name, c]));
@@ -277,9 +295,15 @@ async function main([command, sub, ...rest]) {
       onProgress: (message) => process.stderr.write(`${message}…\n`),
     });
     const mark = { pass: "ок", warn: "внимание", fail: "ОШИБКА" };
+    for (const c of report.camera.cuts) {
+      const result = c.skip ? `пропуск (${c.skip})` : `${c.warn ? "⚠ " : ""}${(c.delta * 100).toFixed(1)}% высоты после кадрирования`;
+      console.log(`Глаза, кадры ${c.frame - 1}/${c.frame} — ${result}`);
+    }
+    for (const message of report.camera.warnings) console.log(message);
     if (!report.faces) console.log("Лицо в записи не найдено: проверка лица пропущена, смотри кадры глазами.");
     for (const o of report.overlays) {
       console.log(`${o.id} ${o.type}${o.component ? `/${o.component}` : ""}: ${mark[o.status]}  (кадр ${o.still})`);
+      if (o.presenter?.sheets?.length) console.log(`  Открой кадры кружка и стыков: ${o.presenter.sheets.join(", ")}. Проверь взгляд. Если автор читает с экрана, убери кружок на этом отрезке.`);
       for (const sample of o.samples) for (const problem of sample.problems) console.log(`  ${sample.seconds.toFixed(2)} с склейки: ${problem}`);
     }
     if (report.sheets.length) console.log(`Лист кадров по порядку элементов: ${report.sheets.join(", ")} — открой и посмотри.`);

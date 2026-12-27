@@ -11,7 +11,11 @@ export type Job = {
   error: string | null
 }
 
-/** What the editing agent spent. costUsd is at API list prices (Claude Code); Codex reports no cost. */
+/**
+ * What the editing agent spent. costUsd is at API list prices (Claude Code);
+ * subscriptionUsd is its share of the Claude plan (null without a known plan).
+ * Codex reports no cost.
+ */
 export type Usage = {
   runs: number
   inputTokens: number
@@ -21,13 +25,21 @@ export type Usage = {
   thinkingTokens: number
   tokens: number
   costUsd: number | null
+  subscriptionUsd: number | null
   unpricedRuns: number
+}
+/** How the plan is split: its price, the last 30 days of work at API prices, this month's rate. */
+export type Subscription = {
+  plan: { usd: number; name: string | null; auto: boolean } | null
+  recentUsd: number | null
+  rate: number | null
 }
 export type UsageSummary = {
   total: Usage
   byModel: (Usage & { agent: string; model: string | null })[]
   byMonth: (Usage & { month: string })[]
   videos: (Usage & { id: number; title: string; stage: Stage; latestVersion: number | null; lastRunAt: string | null })[]
+  subscription: Subscription
 }
 
 export type Video = {
@@ -278,8 +290,10 @@ export function fmtTokens(value: number) {
   if (value >= 1e3) return `${Math.round(value / 1e3)} тыс.`
   return String(value)
 }
-/** "$1,31 · 1,5 млн токенов" or tokens only when no cost was reported. */
-export const fmtUsage = (u: Usage) => [u.costUsd != null ? fmtUsd(u.costUsd) : null, `${fmtTokens(u.tokens)} токенов`].filter(Boolean).join(" · ")
+/** What a run cost: out of the plan when it is known, else at API prices. */
+export const usageUsd = (u: Usage) => u.subscriptionUsd ?? u.costUsd
+/** "$0,13 · 1,5 млн токенов" or tokens only when no cost was reported. */
+export const fmtUsage = (u: Usage) => [usageUsd(u) != null ? fmtUsd(usageUsd(u)) : null, `${fmtTokens(u.tokens)} токенов`].filter(Boolean).join(" · ")
 
 export type AgentModel = { id: string; label: string; description: string; efforts: string[]; defaultEffort: string | null }
 export type AgentModels = { models: AgentModel[]; error: string | null }

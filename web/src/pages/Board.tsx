@@ -16,7 +16,7 @@ import { Progress } from "@/components/ui/progress"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import { api, fmtBytes, fmtDate, fmtUsage, fmtUsd, isActive, post, STAGE_LABEL, STAGES, upload, vname, type Video } from "@/lib/api"
+import { api, fmtBytes, fmtDate, fmtUsage, fmtUsd, isActive, post, STAGE_LABEL, STAGES, upload, usageUsd, vname, type Video } from "@/lib/api"
 
 function VideoCard({ video }: { video: Video }) {
   const showJob = isActive(video.job) || (video.job != null && video.job.status === "failed" && video.stage !== "accepted")
@@ -31,7 +31,7 @@ function VideoCard({ video }: { video: Video }) {
         {video.latest_version && <Badge variant="secondary">{vname(video.latest_version)}</Badge>}
         {video.accepted_version && <Badge variant="outline" className="text-emerald-600 dark:text-emerald-400">принята {vname(video.accepted_version)}</Badge>}
         {video.archived_at && !video.accepted_version && <Badge variant="outline">{STAGE_LABEL[video.stage]}</Badge>}
-        {video.usage?.runs > 0 && video.usage.costUsd != null && <span title={`Агент: ${fmtUsage(video.usage)}, по ценам API`}>{fmtUsd(video.usage.costUsd)}</span>}
+        {video.usage?.runs > 0 && usageUsd(video.usage) != null && <span title={video.usage.subscriptionUsd != null ? `Агент из подписки: ${fmtUsage(video.usage)}. По ценам API: ${fmtUsd(video.usage.costUsd)}` : `Агент по ценам API: ${fmtUsage(video.usage)}`}>{fmtUsd(usageUsd(video.usage))}</span>}
         <span className="ml-auto" title={video.archived_at ? "В архиве с этой даты" : undefined}>{fmtDate(video.archived_at ?? video.updated_at)}</span>
       </div>
       {showJob && <JobStatus job={video.job} className="mt-3" />}

@@ -96,7 +96,7 @@ export function AppWindow({ title, children, width = 860, height = 980, tone = "
   const c = usePalette(tone)
   const u = useU()
   return (
-    <div style={{ width: width * u, height: height * u, display: "flex", flexDirection: "column", background: c.surface, color: c.text, fontFamily: c.font, borderRadius: 22 * u, border: `${Math.max(1, u)}px solid ${c.line}`, boxShadow: `0 ${24 * u}px ${70 * u}px rgba(0,0,0,.16), 0 ${2 * u}px ${6 * u}px rgba(0,0,0,.06)`, overflow: "hidden", boxSizing: "border-box", ...style }}>
+    <div data-cutroom-inset={16} style={{ width: width * u, height: height * u, display: "flex", flexDirection: "column", background: c.surface, color: c.text, fontFamily: c.font, borderRadius: 22 * u, border: `${Math.max(1, u)}px solid ${c.line}`, boxShadow: `0 ${24 * u}px ${70 * u}px rgba(0,0,0,.16), 0 ${2 * u}px ${6 * u}px rgba(0,0,0,.06)`, overflow: "hidden", boxSizing: "border-box", ...style }}>
       <div style={{ height: 96 * u, flexShrink: 0, display: "flex", alignItems: "center", gap: 18 * u, padding: `0 ${30 * u}px`, borderBottom: `${Math.max(1, u)}px solid ${c.line}` }}>
         <div style={{ display: "flex", gap: 10 * u }}>{["#FF5F57", "#FEBC2E", "#28C840"].map((dot) => <span key={dot} style={{ width: 16 * u, height: 16 * u, borderRadius: 99, background: dot, opacity: 0.9 }} />)}</div>
         <div style={{ flex: 1, fontFamily: c.display, fontSize: 34 * u, fontWeight: 700, letterSpacing: "-0.02em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</div>
@@ -114,7 +114,7 @@ export function PhoneFrame({ title, children, width = 560, tone = "auto", time =
   const w = width * u, h = w * 2.06
   return (
     <div style={{ width: w, height: h, borderRadius: w * 0.14, padding: w * 0.028, background: "#0F1115", boxShadow: `0 ${30 * u}px ${80 * u}px rgba(0,0,0,.28)`, boxSizing: "border-box", ...style }}>
-      <div style={{ width: "100%", height: "100%", borderRadius: w * 0.115, background: c.surface, color: c.text, fontFamily: c.font, overflow: "hidden", display: "flex", flexDirection: "column", position: "relative" }}>
+      <div data-cutroom-inset={16} style={{ width: "100%", height: "100%", borderRadius: w * 0.115, background: c.surface, color: c.text, fontFamily: c.font, overflow: "hidden", display: "flex", flexDirection: "column", position: "relative" }}>
         <div style={{ height: w * 0.12, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "space-between", padding: `0 ${w * 0.08}px`, fontSize: w * 0.038, fontWeight: 700 }}>
           <span>{time}</span>
           <span style={{ position: "absolute", left: "50%", top: w * 0.03, width: w * 0.3, height: w * 0.075, marginLeft: -w * 0.15, borderRadius: 99, background: "#0F1115" }} />

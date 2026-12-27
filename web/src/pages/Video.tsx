@@ -626,10 +626,11 @@ function UsageNote({ usage, label, lead = true }: { usage: Usage; label: string;
       <TooltipContent className="max-w-xs">
         <div className="grid gap-0.5 text-xs">
           <span className="font-medium">{label}: прогонов агента {usage.runs}</span>
-          <span>Стоимость по ценам API: {usage.costUsd != null ? fmtUsd(usage.costUsd) : "агент её не сообщает"}{usage.unpricedRuns && usage.costUsd != null ? ` (без ${usage.unpricedRuns} прогонов без цены)` : ""}</span>
+          {usage.subscriptionUsd != null && <span>Из подписки Claude: {fmtUsd(usage.subscriptionUsd)}</span>}
+          <span>По ценам API: {usage.costUsd != null ? fmtUsd(usage.costUsd) : "агент их не сообщает"}{usage.unpricedRuns && usage.costUsd != null ? ` (без ${usage.unpricedRuns} прогонов без цены)` : ""}</span>
           <span>Вход {fmtTokens(usage.inputTokens)}, запись в кэш {fmtTokens(usage.cacheWriteTokens)}, чтение кэша {fmtTokens(usage.cacheReadTokens)}</span>
           <span>Выход {fmtTokens(usage.outputTokens)}, из них размышления {fmtTokens(usage.thinkingTokens)}</span>
-          <span className="opacity-80">По подписке это эквивалент, а не списание.</span>
+          <span className="opacity-80">{usage.subscriptionUsd != null ? "Доля подписки: её цена делится на всю работу агента за месяц." : "По подписке цена API — эквивалент, а не списание. Цену подписки можно указать в «Настройки → Расходы»."}</span>
         </div>
       </TooltipContent>
     </Tooltip>

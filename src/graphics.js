@@ -4,24 +4,25 @@
 //   graphics.json        theme, captions, overlays, audio — written by the agent
 //   custom/<Name>.tsx    optional components written by the agent
 //   graphics.placed.json overlays on program time (for the UI timeline)
+import { inspectPresenter, markPresenters, presenterFrames } from "./presenter.js";
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { bundle } from "@remotion/bundler";
-import webpack from "webpack";
-import { makeCancelSignal, openBrowser, renderMedia, renderStill, selectComposition } from "@remotion/renderer";
 import { config } from "./config.js";
-import { CUT_ROLES, CUT_TRANSITIONS, cutWarnings } from "./cut-kinds.js";
+import { zoomFor, cameraPlan, readEyes, planPushes } from "./camera.js";
+import { CUT_ROLES, CUT_TRANSITIONS, cutWarnings, isCutKind, PUNCH, PUNCH_LIMITS, punchFraming, punchWarnings } from "./cut-kinds.js";
 import { exists, readJson, writeJson } from "./cut.js";
 import { facesOnProgram } from "./faces.js";
 import { versionPack } from "./packs.js";
 import { CAPTIONS_DEFAULTS, validateCaptions, validateTheme } from "./theme.js";
 import { MEDIA_MIME, resolveRef, versionVideoId } from "./library.js";
+import { mediaAtSize } from "./media-copy.js";
 import { measureTracks, trackGains } from "./sound.js";
 import { sourceRangeToProgram, sourceToProgram } from "./timeline.js";
 
@@ -56,11 +57,28 @@ export function renderLimits({ env = process.env, totalMem = os.totalmem(), cpus
     return Number.isInteger(value) && value > 0 ? value : null;
   };
   const cacheMb = number("CUTROOM_RENDER_CACHE_MB") ?? (totalMem < 12 * GB ? 512 : 1024);
-  // A tab of Chrome with WebGL plus its share of the compositor: about 4 GB each.
-  const concurrency = Math.min(cpus, number("CUTROOM_RENDER_CONCURRENCY") ?? Math.max(1, Math.min(4, Math.floor(cpus / 2), Math.floor(totalMem / (4 * GB)))));
+  // A tab of Chrome with its share of the compositor: well under 1 GB as measured (three tabs over a 4K
+  // clip took 2 GB in all), counted as 2 GB with room for WebGL and the app beside it. More than four
+  // tabs is slower: they wait for the same compositor.
+  const concurrency = Math.min(cpus, number("CUTROOM_RENDER_CONCURRENCY") ?? Math.max(1, Math.min(4, Math.floor(cpus / 2), Math.floor(totalMem / (2 * GB)))));
   return { concurrency, offthreadVideoCacheSizeInBytes: cacheMb * 1024 ** 2 };
 }
 const { concurrency: RENDER_CONCURRENCY, ...COMPOSITOR } = renderLimits();
+
+// Loaded when something is drawn: most commands only read and check files.
+const renderer = () => import("@remotion/renderer");
+const require = createRequire(import.meta.url);
+/** Rspack builds the same bundle several times faster; webpack is for a platform without its binary. */
+async function bundler() {
+  const { bundle } = await import("@remotion/bundler");
+  try {
+    const { ProvidePlugin } = require("@rspack/core");
+    return { ProvidePlugin, run: (options, override) => bundle({ ...options, rspack: true, rspackOverride: override }) };
+  } catch {
+    const { ProvidePlugin } = require("webpack");
+    return { ProvidePlugin, run: (options, override) => bundle({ ...options, webpackOverride: override }) };
+  }
+}
 
 export async function customComponents(dir) {
   const names = await readdir(path.join(dir, "custom")).catch(() => []);
@@ -169,6 +187,12 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
       return;
     }
     if (o.props !== undefined && (typeof o.props !== "object" || Array.isArray(o.props))) { problems.push(`${where}: props должен быть объектом.`); return; }
+    if (o.type === "zoom" && o.props?.mode === "push") {
+      for (const [key, min, max] of [["scale", 1, 1.5], ["x", 0, 1], ["y", 0, 1]]) {
+        const value = o.props[key];
+        if (value !== undefined && (!Number.isFinite(value) || value < min || value > max)) problems.push(`${where}: ${key} от ${min} до ${max}.`);
+      }
+    }
     if (o.type === "image" || o.type === "video") {
       const file = checkFile(o.props?.file, [o.type], `${where}.props`, problems, media);
       if (!file) return;
@@ -211,7 +235,10 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
 export { CUT_TRANSITIONS };
 const DIRECTIONS = ["left", "right", "up", "down"];
 
-/** graphics.json `cuts`: [{ at, kind, role?, seconds?, direction?, blur?, seed?, x?, y? }], `at` a source second at a join. */
+/**
+ * graphics.json `cuts`: [{ at, kind, role?, seconds?, direction?, blur?, seed?, x?, y? }], `at` a source second at a join.
+ * `kind: "punch"` is no transition: { at, kind, role?, scale?, x?, y? }, a cut to a closer framing (src/cut-kinds.js).
+ */
 function validateCuts(list, { duration, problems }) {
   if (list === undefined) return [];
   if (!Array.isArray(list)) { problems.push("cuts должен быть массивом."); return []; }
@@ -219,8 +246,15 @@ function validateCuts(list, { duration, problems }) {
     const where = `cuts #${i + 1}`;
     const at = Number(c?.at);
     if (!Number.isFinite(at) || at < 0 || at > duration) { problems.push(`${where}: at — секунда исходника у стыка (0–${duration.toFixed(2)}).`); return []; }
-    if (!Object.hasOwn(CUT_TRANSITIONS, c?.kind)) { problems.push(`${where}: kind — один из ${Object.keys(CUT_TRANSITIONS).join(", ")}.`); return []; }
+    if (!isCutKind(c?.kind)) { problems.push(`${where}: kind — один из ${[PUNCH, ...Object.keys(CUT_TRANSITIONS)].join(", ")}.`); return []; }
     if (c.role !== undefined && !CUT_ROLES.includes(c.role)) { problems.push(`${where}: role — ${CUT_ROLES.join(", ")}.`); return []; }
+    if (c.kind === PUNCH) {
+      const [min, max] = PUNCH_LIMITS;
+      if (c.scale !== undefined && !(Number(c.scale) >= min && Number(c.scale) <= max)) { problems.push(`${where}: scale — насколько крупнее план, ${min}–${max}.`); return []; }
+      for (const axis of ["x", "y"]) if (c[axis] !== undefined && !(Number(c[axis]) >= 0 && Number(c[axis]) <= 1)) { problems.push(`${where}: ${axis} — доля кадра 0–1.`); return []; }
+      const point = (key) => (c[key] === undefined ? undefined : Number(c[key]));
+      return [{ at, kind: PUNCH, role: c.role ?? "jump", seconds: 0, scale: point("scale"), x: point("x"), y: point("y") }];
+    }
     const seconds = c.seconds === undefined ? CUT_TRANSITIONS[c.kind] : Number(c.seconds);
     if (!(seconds >= 0.1 && seconds <= 2)) { problems.push(`${where}: seconds — длина перехода, 0,1–2 с.`); return []; }
     if (c.direction !== undefined && !DIRECTIONS.includes(c.direction)) { problems.push(`${where}: direction — ${DIRECTIONS.join(", ")}.`); return []; }
@@ -285,7 +319,7 @@ export function piecesVideo(manifest, urls, joins, fps) {
   const warnings = [];
   for (const join of joins) {
     const left = pieces[join.a], right = pieces[join.a + 1];
-    if (!left || !right) continue;
+    if (!left || !right || join.kind === PUNCH) continue;
     const frames = Math.max(2, Math.round(join.seconds * fps));
     const before = Math.min(Math.floor(frames / 2), right.head, Math.floor((left.to - left.from) / 2));
     const after = Math.min(frames - Math.floor(frames / 2), left.tail, Math.floor((right.to - right.from) / 2));
@@ -367,6 +401,7 @@ export function placeGraphics(graphics, timeline, fps) {
     const to = a.duration ? Math.min(total, from + Math.max(1, Math.round(a.duration * fps))) : total;
     return to > from ? [{ ...a, from, to, programStart: at, programEnd: to / fps }] : [];
   });
+  markPresenters(overlays);
   return { overlays, audio, warnings };
 }
 
@@ -427,22 +462,17 @@ async function bundleFor(dir, onProgress = () => {}) {
   await cp(TEMPLATE_SRC, srcDir, { recursive: true });
   for (const name of custom) await cp(path.join(dir, "custom", `${name}.tsx`), path.join(srcDir, "custom", `${name}.tsx`));
   await writePackSource(srcDir, pack);
-  await bundle({
-    entryPoint: path.join(srcDir, "index.tsx"),
-    outDir: bundleDir,
-    rootDir: gfxDir,
-    enableCaching: false,
-    webpackOverride: (webpackConfig) => ({
-      ...webpackConfig,
-      // JSX compiles to React.createElement: components work without importing React themselves.
-      plugins: [...(webpackConfig.plugins ?? []), new webpack.ProvidePlugin({ React: "react" })],
-      resolve: {
-        ...webpackConfig.resolve,
-        alias: { ...(webpackConfig.resolve?.alias ?? {}), cutroom$: path.join(srcDir, "api.ts") },
-        modules: [...(webpackConfig.resolve?.modules ?? ["node_modules"]), NODE_MODULES],
-      },
-    }),
-  });
+  const { ProvidePlugin, run } = await bundler();
+  await run({ entryPoint: path.join(srcDir, "index.tsx"), outDir: bundleDir, rootDir: gfxDir, enableCaching: false }, (defaults) => ({
+    ...defaults,
+    // JSX compiles to React.createElement: components work without importing React themselves.
+    plugins: [...(defaults.plugins ?? []), new ProvidePlugin({ React: "react" })],
+    resolve: {
+      ...defaults.resolve,
+      alias: { ...(defaults.resolve?.alias ?? {}), cutroom$: path.join(srcDir, "api.ts") },
+      modules: [...(defaults.resolve?.modules ?? ["node_modules"]), NODE_MODULES],
+    },
+  }));
   await writeFile(stampFile, key);
   return bundleDir;
 }
@@ -472,7 +502,8 @@ async function serveFiles(files) {
   const base = `http://127.0.0.1:${server.address().port}/`;
   return {
     urls: Object.fromEntries(names.map((name) => [name, base + encodeURIComponent(name)])),
-    close: () => new Promise((resolve) => server.close(resolve)),
+    // The render is over: a connection left open by its decoder must not hold it up.
+    close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }),
   };
 }
 
@@ -490,12 +521,26 @@ export async function prepareGraphics(dir, duration) {
   // A full-frame graphic over any part of a transition hides it: scenes often start or end right at a join.
   const hidden = joins.flatMap((join) => {
     const cover = overlays.find((o) => isFullFrame(o, pack) && o.programStart < join.programAt + join.seconds / 2 && o.programEnd > join.programAt - join.seconds / 2);
-    return cover ? [`cuts: стык у ${join.at} с закрыт полноэкранным ${cover.id} — переход ${join.kind} не будет виден целиком. Убери его или поставь на открытый стык.`] : [];
+    if (!cover) return [];
+    return [join.kind === PUNCH
+      ? `cuts: стык у ${join.at} с закрыт полноэкранным ${cover.id} — смена плана punch под ним не видна. Убери punch или поставь на открытый стык.`
+      : `cuts: стык у ${join.at} с закрыт полноэкранным ${cover.id} — переход ${join.kind} не будет виден целиком. Убери его или поставь на открытый стык.`];
   });
-  const warnings = [...placing, ...joining, ...cutWarnings(joins, pack?.cuts ?? null), ...hidden];
+  const faces = facesOnProgram(await readJson(path.join(dir, "faces.json")).catch(() => null), timeline.segments);
+  const framing = punchFraming(joins, timeline.segments, faces);
+  const warnings = [...placing, ...joining, ...cutWarnings(joins, pack?.cuts ?? null), ...hidden, ...punchWarnings(joins, framing)];
+  planPushes(overlays, timeline.segments, fps, warnings);
+  let unavailable;
+  const samples = await readEyes(dir, timeline, fps).catch((error) => {
+    unavailable = error.code === "ENOENT" ? "нет склейки или детектора" : error.message.split("\n")[0].slice(0, 150);
+    return {};
+  });
+  const camera = cameraPlan({ timeline, fps, framing, joins, overlays, faces, samples,
+    hidden: (frame) => overlays.some((o) => isFullFrame(o, pack) && o.from <= frame && frame < o.to) });
+  if (unavailable) camera.warnings.push(`Проверка глаз пропущена (${unavailable}).`);
+  warnings.push(...camera.warnings);
   const mediaFiles = Object.fromEntries(graphicsMediaRefs(graphics).map((ref) => [ref, resolveRef(ref, media).file]));
   const levels = await audioLevels(dir, audio, mediaFiles);
-  const faces = facesOnProgram(await readJson(path.join(dir, "faces.json")).catch(() => null), timeline.segments);
   await writeJson(path.join(dir, "graphics.placed.json"), {
     fps,
     warnings,
@@ -505,8 +550,9 @@ export async function prepareGraphics(dir, duration) {
     audio: audio.map(({ id, type, file, programStart, programEnd, volume, pauseVolume }) => ({ id, type, file, start: programStart, end: programEnd, volume, pauseVolume })),
     sound: levels,
     cuts: joins.map(({ at, kind, role, seconds, programAt }) => ({ at, kind, role, seconds, start: programAt })),
+    framing, camera,
   });
-  return { graphics, timeline, fps, overlays, audio, joins, warnings, faces, pack, mediaFiles, sound: levels };
+  return { graphics, timeline, fps, overlays, audio, joins, framing, camera, warnings, faces, pack, mediaFiles, sound: levels };
 }
 
 /**
@@ -555,7 +601,10 @@ function inputProps(prepared, { videoUrl, video = null, audioUrl = null, mediaUr
     words: timeline.words.map(({ start, end, text }) => ({ start, end, text })),
     overlays: overlays.map(({ id, type, component, from, to, props }) => ({ id, type, component, from, to, props: overlayProps(type, props, mediaUrls) })),
     faces: faces.map(({ t, box }) => ({ t, box })),
+    // Close pieces after punch cuts, in composition frames like the pieces.
+    framing: (prepared.framing ?? []).map(({ piece, start, end, scale, x, y }) => ({ piece, from: Math.round(start * fps), to: Math.round(end * fps), scale, x, y })),
     audio: audio.map(({ id, type, file, from, to, volume, pauseVolume, fadeIn, fadeOut, offset, loop }) => ({ id, type, src: mediaUrls[file], from, to, volume, pauseVolume, fadeIn, fadeOut, offset, loop })),
+    musicDuck: prepared.sound?.settings?.duck ?? null,
     isolate,
   };
 }
@@ -563,15 +612,16 @@ function inputProps(prepared, { videoUrl, video = null, audioUrl = null, mediaUr
 /**
  * `base` is the joined video (a path), or { pieces, voice }: a pieces folder
  * of core renderPieces and the joined sound to play under it (null for stills).
+ * `extra` is added to the props of the composition `id`.
  */
-async function withComposition(dir, prepared, base, size, onProgress, fn) {
-  const serveUrl = await bundleFor(dir, onProgress);
+async function withComposition(dir, prepared, base, size, onProgress, fn, { id = "Cutroom", extra = {}, browser = undefined } = {}) {
+  const [serveUrl, mediaFiles, { selectComposition }] = await Promise.all([bundleFor(dir, onProgress), mediaAtSize(prepared.mediaFiles, size), renderer()]);
   const split = typeof base === "string" ? null : base;
   const manifest = split ? await readJson(path.join(split.pieces, "manifest.json")) : null;
   if (manifest && manifest.pieces.length !== prepared.timeline.segments.length) throw new Error("Куски видео не совпадают со склейкой: пересоберите их.");
   const pieceFiles = manifest ? Object.fromEntries(manifest.pieces.map((p) => [`pieces/${p.file}`, path.join(split.pieces, p.file)])) : {};
   // The cut and every file graphics.json uses, under names the renderer can fetch.
-  const server = await serveFiles({ ...(split ? { ...(split.voice ? { "voice.m4a": split.voice } : {}), ...pieceFiles } : { "video.mp4": base }), ...prepared.mediaFiles });
+  const server = await serveFiles({ ...(split ? { ...(split.voice ? { "voice.m4a": split.voice } : {}), ...pieceFiles } : { "video.mp4": base }), ...mediaFiles });
   try {
     const { "video.mp4": videoUrl = null, "voice.m4a": audioUrl = null, ...urls } = server.urls;
     const mediaUrls = Object.fromEntries(Object.entries(urls).filter(([name]) => !Object.hasOwn(pieceFiles, name)));
@@ -579,36 +629,68 @@ async function withComposition(dir, prepared, base, size, onProgress, fn) {
     const joins = prepared.joins.map((join) => ({ ...join, ...faceAt(prepared.faces, join.programAt), ...Object.fromEntries(["x", "y"].filter((k) => join[k] !== undefined).map((k) => [k, join[k]])) }));
     const pieces = manifest ? piecesVideo(manifest, Object.fromEntries(manifest.pieces.map((p) => [p.file, urls[`pieces/${p.file}`]])), joins, prepared.fps) : null;
     if (pieces) prepared.warnings.push(...pieces.warnings);
-    const props = inputProps(prepared, { videoUrl, video: pieces?.video ?? null, audioUrl, mediaUrls, ...size });
-    const composition = await selectComposition({ serveUrl, id: "Cutroom", inputProps: props, logLevel: "error", browserExecutable: BROWSER, ...COMPOSITOR });
+    const inputs = inputProps(prepared, { videoUrl, video: pieces?.video ?? null, audioUrl, mediaUrls, ...size }), props = { ...inputs, ...extra };
+    const composition = await selectComposition({ serveUrl, id, inputProps: props, logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: await browser, ...COMPOSITOR });
     return await fn({ serveUrl, composition, props });
   } finally {
     await server.close();
   }
 }
 
-/** Many stills with one browser. `still(frame, output, isolate)` renders one PNG. Over out/cut.mp4 unless `base` says otherwise. */
-async function withStills(dir, prepared, size, onProgress, fn, base = path.join(dir, "out", "cut.mp4")) {
-  return withComposition(dir, prepared, base, size, onProgress, async ({ serveUrl, composition, props }) => {
-    const browser = await openBrowser("chrome", { browserExecutable: BROWSER, logLevel: "error" });
-    try {
-      // The component receives composition.props, so the layer to isolate goes there too.
-      const still = (frame, output, isolate = null) => renderStill({
-        composition: { ...composition, props: { ...composition.props, isolate } },
-        serveUrl, output, imageFormat: "png", logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR,
-        frame: Math.min(composition.durationInFrames - 1, Math.max(0, frame)),
-        inputProps: { ...props, isolate },
-      });
-      return await fn({ still, composition });
-    } finally {
-      await browser.close({ silent: true }).catch(() => {});
-    }
+/**
+ * Many stills in one render: `shots` are { frame, output, isolate? }, each
+ * written as a PNG. Over out/cut.mp4 unless `base` says otherwise. Returns the
+ * inner insets measured in each shot with an isolated overlay (null: not measured).
+ */
+async function renderShots(dir, prepared, size, shots, { onProgress = () => {}, base = path.join(dir, "out", "cut.mp4") } = {}) {
+  if (!shots.length) return [];
+  const { openBrowser, renderFrames } = await renderer();
+  const last = Math.max(0, Math.round(prepared.timeline.duration * prepared.fps) - 1);
+  // The same picture is drawn once; neighbours in time stay neighbours, so the decoder rarely seeks.
+  const drawn = new Map();
+  shots.forEach(({ frame, isolate = null }, i) => {
+    const shot = { frame: Math.min(last, Math.max(0, frame)), isolate };
+    const key = JSON.stringify(shot);
+    if (!drawn.has(key)) drawn.set(key, { shot, wanted: [] });
+    drawn.get(key).wanted.push(i);
   });
+  const list = [...drawn.values()].sort((a, b) => Number(Boolean(a.shot.isolate)) - Number(Boolean(b.shot.isolate)) || a.shot.frame - b.shot.frame);
+  const insets = shots.map(() => null);
+  const opening = openBrowser("chrome", { browserExecutable: BROWSER, logLevel: "error" });
+  opening.catch(() => {});
+  try {
+    await withComposition(dir, prepared, base, size, onProgress, async ({ serveUrl, composition, props }) => {
+      const writes = [];
+      let told = 0;
+      await renderFrames({
+        composition, serveUrl, inputProps: props, frames: list.map((_, i) => i), outputDir: null, imageFormat: "png", muted: true, logLevel: "error",
+        browserExecutable: BROWSER, puppeteerInstance: await opening, concurrency: Math.min(RENDER_CONCURRENCY, list.length), ...COMPOSITOR,
+        onStart: () => {},
+        onFrameUpdate: (done) => {
+          const quarter = Math.floor((done / list.length) * 4);
+          if (list.length >= 12 && quarter > told && quarter < 4) { told = quarter; onProgress(`Кадры графики · ${quarter * 25}%`); }
+        },
+        onFrameBuffer: (buffer, i) => { for (const n of list[i].wanted) writes.push(writeFile(shots[n].output, buffer)); },
+        onBrowserLog: ({ text }) => {
+          if (!text?.startsWith("CUTROOM_INSETS:")) return;
+          try {
+            const result = JSON.parse(text.slice("CUTROOM_INSETS:".length));
+            const entry = list[result.shot];
+            if (entry?.shot.frame === result.frame && entry.shot.isolate && Array.isArray(result.measures)) for (const n of entry.wanted) insets[n] = result.measures;
+          } catch { /* Ignore unrelated component logs. */ }
+        },
+      });
+      await Promise.all(writes);
+    }, { id: "Shots", extra: { shots: list.map(({ shot }) => shot), audio: [] }, browser: opening });
+  } finally {
+    await opening.then((browser) => browser.close({ silent: true })).catch(() => {});
+  }
+  return insets;
 }
 
 /** The kind of the cut whose transition covers program second `t`, or null. */
 export function transitionAt(joins, t) {
-  return joins.find((join) => Math.abs(t - join.programAt) <= join.seconds / 2 + 1e-6)?.kind ?? null;
+  return joins.find((join) => join.kind !== PUNCH && Math.abs(t - join.programAt) <= join.seconds / 2 + 1e-6)?.kind ?? null;
 }
 
 /**
@@ -624,15 +706,9 @@ export async function renderStills(dir, seconds, { duration, size, onProgress, p
   await mkdir(framesDir, { recursive: true });
   const transitions = seconds.map((t) => (pieces ? transitionAt(prepared.joins, t) : null));
   const base = transitions.some(Boolean) ? { pieces: await pieces(), voice: null } : undefined;
-  return withStills(dir, prepared, size, onProgress, async ({ still }) => {
-    const written = [];
-    for (const t of seconds) {
-      const output = path.join(framesDir, `gfx-${t.toFixed(2)}.png`);
-      await still(Math.round(t * prepared.fps), output);
-      written.push(output);
-    }
-    return { written, transitions, warnings: prepared.warnings };
-  }, base);
+  const written = seconds.map((t) => path.join(framesDir, `gfx-${t.toFixed(2)}.png`));
+  await renderShots(dir, prepared, size, seconds.map((t, i) => ({ frame: Math.round(t * prepared.fps), output: written[i] })), { onProgress, base });
+  return { written, transitions, warnings: prepared.warnings };
 }
 
 // ---------- layout review ----------------------------------------------------
@@ -642,15 +718,6 @@ export function safeArea(width, height) {
   if (height > width * 1.2) return { top: height * 0.13, bottom: height * 0.198, left: width * 0.111, right: width * 0.111 };
   if (width > height * 1.2) return { top: height * 0.05, bottom: height * 0.05, left: width * 0.05, right: width * 0.05 };
   return { top: height * 0.06, bottom: height * 0.06, left: width * 0.06, right: width * 0.06 };
-}
-
-function zoomFor(prepared, frame) {
-  const zoom = prepared.overlays.find((o) => o.type === "zoom" && frame >= o.from && frame < o.to);
-  if (!zoom) return { scale: 1, x: 0.5, y: 0.5 };
-  const target = typeof zoom.props.scale === "number" ? zoom.props.scale : 1.15;
-  const ease = Math.min(10, Math.floor((zoom.to - zoom.from) / 3));
-  const k = Math.max(0, Math.min(1, (frame - zoom.from) / Math.max(1, ease), (zoom.to - frame) / Math.max(1, ease)));
-  return { scale: 1 + (target - 1) * k, x: typeof zoom.props.x === "number" ? zoom.props.x : 0.5, y: typeof zoom.props.y === "number" ? zoom.props.y : 0.4 };
 }
 
 /** Face box in pixels at a program frame (nearest sample within 0.4 s), zoom applied. */
@@ -705,8 +772,30 @@ const area = (b) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 const intersect = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
 
 async function measure(files) {
+  if (!files.length) return [];
   const { stdout } = await promisify(execFile)(PYTHON, [VISION, "bbox", ...files], { maxBuffer: 8 * 1024 * 1024 });
   return JSON.parse(stdout).map((item) => item?.box ?? null);
+}
+
+const presenterGroups = (plan) => [plan.samples, ...plan.joins.map((j) => j.frames)];
+
+/** The presenter's circle in the drawn frames/review/presenter-<frame>.png of `plan`. */
+async function checkPresenter(o, plan, prepared, work, entry) {
+  const groups = presenterGroups(plan);
+  entry.presenter = plan;
+  const model = process.env.CUTROOM_FACE_MODEL ?? path.join(config.root, "models", "face_detection_yunet_2023mar.onnx");
+  try {
+    const { stdout } = await promisify(execFile)(PYTHON, [path.join(config.root, "tools", "presenter.py"), model, work, JSON.stringify(groups), `presenter-${o.from}-sheet`], { timeout: 30000 });
+    entry.presenter.sheets = groups.map((_, i) => `frames/review/presenter-${o.from}-sheet-${i}.jpg`);
+    entry.presenter.issues = inspectPresenter(plan, JSON.parse(stdout));
+  } catch {
+    entry.presenter.issues = [{ frame: plan.samples[0], status: "warn", message: "нет замера лица в кружке, проверь кадры frames/review/presenter-*.png" }];
+  }
+  for (const n of new Set(groups.flat())) {
+    const issues = entry.presenter.issues.filter((i) => i.frame === n);
+    entry.samples.push({ seconds: n / prepared.fps, status: issues.some((i) => i.status === "fail") ? "fail" : issues.length ? "warn" : "pass",
+      problems: issues.map((i) => i.message), box: null, face: null, captions: null, insets: [] });
+  }
 }
 
 /**
@@ -725,81 +814,99 @@ export async function reviewGraphics(dir, { duration, size, onProgress = () => {
   for (const name of await readdir(path.join(dir, "frames")).catch(() => [])) if (/^(scenes|review)-sheet-\d+\.jpg$/.test(name)) await rm(path.join(dir, "frames", name), { force: true });
   await mkdir(work, { recursive: true });
   const checked = prepared.overlays.filter((o) => o.type !== "zoom");
-  const report = { checkedAt: new Date().toISOString(), size, faces: prepared.faces.length > 0, overlays: [], sheets: [] };
+  const report = { checkedAt: new Date().toISOString(), size, camera: prepared.camera, faces: prepared.faces.length > 0, overlays: [], sheets: [] };
 
-  await withStills(dir, prepared, size, onProgress, async ({ still }) => {
-    let n = 0;
-    for (const o of checked) {
-      const length = o.to - o.from;
-      const frames = [...new Set([o.from + Math.round(length * 0.35), o.to - Math.max(6, Math.round(length * 0.15))])].filter((f) => f > o.from && f < o.to);
-      if (!frames.length) frames.push(o.from + Math.floor(length / 2));
-      const entry = { id: o.id, type: o.type, component: o.component ?? null, samples: [] };
-      for (const frame of frames) {
-        const base = path.join(work, `${o.id}-${frame}`);
-        onProgress(`Проверяю ${o.id}`);
-        await still(frame, `${base}-layer.png`, { layer: "overlay", id: o.id });
-        if (prepared.graphics.captions) await still(frame, `${base}-captions.png`, { layer: "captions" });
-        const [box, captions] = await measure([`${base}-layer.png`, ...(prepared.graphics.captions ? [`${base}-captions.png`] : [])]);
-        const face = faceBox(prepared, frame, size);
-        const problems = [];
-        let status = "pass";
-        const fail = (text) => { problems.push(text); status = "fail"; };
-        const warn = (text) => { problems.push(text); if (status === "pass") status = "warn"; };
-        if (!box) warn("элемент не виден в этом кадре");
-        else if (area(box) > width * height * 0.8) {
-          if (!isFullFrame(o, prepared.pack) && o.props.hideCaptions !== true) warn("элемент на весь кадр: закрывает автора, субтитры поверх — так задумано?");
-        } else {
-          const underFull = prepared.overlays.some((x) => x !== o && isFullFrame(x, prepared.pack) && frame >= x.from && frame < x.to);
-          if (underFull) { /* a full-frame graphic hides the presenter here */ }
-          else if (face) {
-            const covered = area(intersect(box, face)) / Math.max(1, area(face));
-            if (covered > 0.04) fail(`закрывает лицо на ${Math.round(covered * 100)}%`);
-          } else if (prepared.faces.length) warn("лицо в этот момент не найдено — проверь кадр глазами");
-          if (captions && area(intersect(box, [captions[0] - 8 * u, captions[1] - 8 * u, captions[2] + 8 * u, captions[3] + 8 * u])) > 0) fail("наезжает на субтитры");
-          const out = [];
-          const slack = 12 * u;
-          if (box[1] < safe.top - slack) out.push("сверху");
-          if (box[3] > height - safe.bottom + slack) out.push("снизу");
-          if (box[0] < safe.left - slack) out.push("слева");
-          if (box[2] > width - safe.right + slack) out.push("справа");
-          if (out.length) warn(`выходит за безопасную зону площадки ${out.join(", ")}`);
-        }
-        entry.samples.push({ seconds: Math.round((frame / prepared.fps) * 100) / 100, status, problems, box, face: face?.map(Math.round) ?? null, captions });
-      }
-      entry.status = entry.samples.some((s) => s.status === "fail") ? "fail" : entry.samples.some((s) => s.status === "warn") ? "warn" : "pass";
-      n += 1;
-      entry.still = `frames/review/full-${String(n).padStart(2, "0")}.png`;
-      await still(o.from + Math.round(length * 0.5), path.join(dir, entry.still));
-      report.overlays.push(entry);
+  // Every still of the review is known up front and drawn in one render.
+  const shots = [];
+  const shoot = (frame, output, isolate = null) => shots.push({ frame, output, isolate }) - 1;
+  const captioned = Boolean(prepared.graphics.captions);
+  const plans = checked.map((o, i) => {
+    const length = o.to - o.from;
+    const still = `frames/review/full-${String(i + 1).padStart(2, "0")}.png`;
+    shoot(o.from + Math.round(length * 0.5), path.join(dir, still));
+    if (o.type === "video" && o.props.presenter === true && (o.props.position ?? "full") === "full") {
+      const presenter = presenterFrames(o, prepared.overlays, prepared.timeline, prepared.fps);
+      for (const n of new Set(presenterGroups(presenter).flat())) shoot(n, path.join(work, `presenter-${n}.png`));
+      return { o, still, presenter, samples: [] };
     }
-
-    // Scenes in motion: start, middle and end of each, a row per scene.
-    const scenes = await sceneRanges(dir, prepared);
-    let k = 0;
-    for (const scene of scenes) {
-      onProgress(`Кадры сцены ${scene.id}`);
-      for (const share of [0.12, 0.5, 0.9]) {
-        k += 1;
-        await still(scene.from + Math.round((scene.to - scene.from) * share), path.join(work, `scene-${String(k).padStart(3, "0")}.png`));
-      }
-    }
-    report.scenes = scenes.map(({ id, programStart, programEnd }) => ({ id, start: programStart, end: programEnd }));
-    // What survives each back-to-back boundary between full-frame scenes.
-    const pairs = [];
-    for (let i = 0; i + 1 < scenes.length; i++) {
-      const a = scenes[i], b = scenes[i + 1];
-      if (!a.full || !b.full || b.from - a.to > Math.round(prepared.fps * 0.3)) continue;
-      const before = path.join(work, `carry-${a.id}-a.png`), after = path.join(work, `carry-${a.id}-b.png`);
-      await still(a.to - 3, before);
-      await still(b.from + 3, after);
-      pairs.push({ from: a.id, to: b.id, files: [before, after] });
-    }
-    if (pairs.length) {
-      const { stdout } = await promisify(execFile)(PYTHON, [VISION, "carry", ...pairs.flatMap((p) => p.files)], { maxBuffer: 8 * 1024 * 1024 });
-      const scores = JSON.parse(stdout);
-      report.transitions = pairs.map((p, i) => ({ from: p.from, to: p.to, carry: scores[i] }));
-    }
+    const frames = [...new Set([0.15, 0.5, 0.85].map((t) => o.from + Math.floor(length * t)))].filter((f) => f > o.from && f < o.to);
+    if (!frames.length) frames.push(o.from + Math.floor(length / 2));
+    return { o, still, presenter: null, samples: frames.map((frame) => {
+      const base = path.join(work, `${o.id}-${frame}`);
+      const layer = shoot(frame, `${base}-layer.png`, { layer: "overlay", id: o.id });
+      return { frame, layer, captions: captioned ? shoot(frame, `${base}-captions.png`, { layer: "captions" }) : null };
+    }) };
   });
+  // Scenes in motion: start, middle and end of each, a row per scene.
+  const scenes = await sceneRanges(dir, prepared);
+  scenes.forEach((scene, i) => [0.12, 0.5, 0.9].forEach((share, j) =>
+    shoot(scene.from + Math.round((scene.to - scene.from) * share), path.join(work, `scene-${String(i * 3 + j + 1).padStart(3, "0")}.png`))));
+  // What survives each back-to-back boundary between full-frame scenes.
+  const pairs = [];
+  for (let i = 0; i + 1 < scenes.length; i++) {
+    const a = scenes[i], b = scenes[i + 1];
+    if (!a.full || !b.full || b.from - a.to > Math.round(prepared.fps * 0.3)) continue;
+    const before = path.join(work, `carry-${a.id}-a.png`), after = path.join(work, `carry-${a.id}-b.png`);
+    shoot(a.to - 3, before);
+    shoot(b.from + 3, after);
+    pairs.push({ from: a.id, to: b.id, files: [before, after] });
+  }
+  onProgress(`Рисую кадры для проверки: ${shots.length}`);
+  const insetsOf = await renderShots(dir, prepared, size, shots, { onProgress });
+  onProgress("Проверяю раскладку");
+  const layers = shots.flatMap(({ isolate }, i) => (isolate ? [i] : []));
+  const [boxes, carried] = await Promise.all([
+    measure(layers.map((i) => shots[i].output)),
+    pairs.length ? promisify(execFile)(PYTHON, [VISION, "carry", ...pairs.flatMap((p) => p.files)], { maxBuffer: 8 * 1024 * 1024 }) : null,
+  ]);
+  const boxOf = new Map(layers.map((i, k) => [i, boxes[k]]));
+
+  const entries = plans.map(({ o }) => ({ id: o.id, type: o.type, component: o.component ?? null, samples: [] }));
+  await Promise.all(plans.map(({ o, presenter }, i) => (presenter ? checkPresenter(o, presenter, prepared, work, entries[i]) : null)));
+  for (const [i, { o, still, samples }] of plans.entries()) {
+    const entry = entries[i];
+    for (const { frame, layer, captions: captionsShot } of samples) {
+      const insets = insetsOf[layer];
+      const box = boxOf.get(layer), captions = captionsShot === null ? undefined : boxOf.get(captionsShot);
+      const face = faceBox(prepared, frame, size);
+      const problems = [];
+      let status = "pass";
+      const fail = (text) => { problems.push(text); status = "fail"; };
+      const warn = (text) => { problems.push(text); if (status === "pass") status = "warn"; };
+      if (!insets) warn("не удалось измерить внутренние отступы");
+      for (const { panel, bottom, min, explicit } of insets ?? []) {
+        if (bottom < min) (explicit ? fail : warn)(`панель ${panel}: отступ снизу ${bottom}, нужно ≥ ${min} (шкала 1080)`);
+      }
+      if (!box) warn("элемент не виден в этом кадре");
+      else if (area(box) > width * height * 0.8) {
+        if (!isFullFrame(o, prepared.pack) && o.props.hideCaptions !== true) warn("элемент на весь кадр: закрывает автора, субтитры поверх — так задумано?");
+      } else {
+        const underFull = prepared.overlays.some((x) => x !== o && isFullFrame(x, prepared.pack) && frame >= x.from && frame < x.to);
+        if (underFull) { /* a full-frame graphic hides the presenter here */ }
+        else if (face) {
+          const covered = area(intersect(box, face)) / Math.max(1, area(face));
+          if (covered > 0.04) fail(`закрывает лицо на ${Math.round(covered * 100)}%`);
+        } else if (prepared.faces.length) warn("лицо в этот момент не найдено — проверь кадр глазами");
+        if (captions && area(intersect(box, [captions[0] - 8 * u, captions[1] - 8 * u, captions[2] + 8 * u, captions[3] + 8 * u])) > 0) fail("наезжает на субтитры");
+        const out = [];
+        const slack = 12 * u;
+        if (box[1] < safe.top - slack) out.push("сверху");
+        if (box[3] > height - safe.bottom + slack) out.push("снизу");
+        if (box[0] < safe.left - slack) out.push("слева");
+        if (box[2] > width - safe.right + slack) out.push("справа");
+        if (out.length) warn(`выходит за безопасную зону площадки ${out.join(", ")}`);
+      }
+      entry.samples.push({ insets, seconds: Math.round((frame / prepared.fps) * 100) / 100, status, problems, box, face: face?.map(Math.round) ?? null, captions });
+    }
+    entry.status = entry.samples.some((s) => s.status === "fail") ? "fail" : entry.samples.some((s) => s.status === "warn") ? "warn" : "pass";
+    entry.still = still;
+    report.overlays.push(entry);
+  }
+  report.scenes = scenes.map(({ id, programStart, programEnd }) => ({ id, start: programStart, end: programEnd }));
+  if (carried) {
+    const scores = JSON.parse(carried.stdout);
+    report.transitions = pairs.map((p, i) => ({ from: p.from, to: p.to, carry: scores[i] }));
+  }
 
   if (report.overlays.length) {
     const portrait = height > width;
@@ -817,7 +924,7 @@ export async function reviewGraphics(dir, { duration, size, onProgress = () => {
       "-vf", `scale=${portrait ? -2 : 560}:${portrait ? 560 : -2},tile=3x${rows}:padding=10:margin=10:color=white`, "-q:v", "3", path.join(dir, "frames", "scenes-sheet-%d.jpg")]);
     report.sceneSheets = (await readdir(path.join(dir, "frames"))).filter((name) => /^scenes-sheet-\d+\.jpg$/.test(name)).sort().map((name) => `frames/${name}`);
   }
-  report.status = report.overlays.some((o) => o.status === "fail") ? "fail" : report.overlays.some((o) => o.status === "warn") ? "warn" : "pass";
+  report.status = report.overlays.some((o) => o.status === "fail") ? "fail" : report.camera.warnings.length || report.overlays.some((o) => o.status === "warn") ? "warn" : "pass";
   await writeJson(path.join(dir, "gfx-review.json"), report);
   return report;
 }
@@ -844,17 +951,18 @@ export async function renderMovesSheet(dir, { onProgress = () => {} } = {}) {
     const work = path.join(dir, "frames", "moves");
     await rm(work, { recursive: true, force: true });
     await mkdir(work, { recursive: true });
+    const { openBrowser, renderFrames, selectComposition } = await renderer();
     const browser = await openBrowser("chrome", { browserExecutable: BROWSER, logLevel: "error" });
+    const common = { serveUrl, inputProps: { frames: GALLERY_FRAMES }, logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR };
+    onProgress(`Рисую движения: ${MOVES.length}`);
     try {
-      let n = 0;
-      for (const { name } of MOVES) {
-        onProgress(`Движение ${name}`);
-        const composition = await selectComposition({ serveUrl, id: "Moves", inputProps: { move: name }, logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR });
-        for (const frame of GALLERY_FRAMES) {
-          n += 1;
-          await renderStill({ composition, serveUrl, frame, inputProps: { move: name }, output: path.join(work, `m-${String(n).padStart(3, "0")}.png`), imageFormat: "png", logLevel: "error", browserExecutable: BROWSER, puppeteerInstance: browser, ...COMPOSITOR });
-        }
-      }
+      const composition = await selectComposition({ ...common, id: "MovesSheet" });
+      const writes = [];
+      await renderFrames({
+        ...common, composition, outputDir: null, imageFormat: "png", muted: true, concurrency: RENDER_CONCURRENCY, onStart: () => {}, onFrameUpdate: () => {},
+        onFrameBuffer: (buffer, i) => { writes.push(writeFile(path.join(work, `m-${String(i + 1).padStart(3, "0")}.png`), buffer)); },
+      });
+      await Promise.all(writes);
     } finally {
       await browser.close({ silent: true }).catch(() => {});
     }
@@ -889,6 +997,7 @@ export async function renderGraphicsVideo(dir, { baseVideo, outPath, size, durat
   const prepared = await prepareGraphics(dir, duration);
   if (!prepared) throw new Error("Нет graphics.json.");
   const partial = path.join(path.dirname(outPath), `.${path.basename(outPath)}.partial.mp4`);
+  const { makeCancelSignal, renderMedia } = await renderer();
   const cancel = makeCancelSignal();
   const abort = () => cancel.cancel();
   signal?.addEventListener("abort", abort, { once: true });

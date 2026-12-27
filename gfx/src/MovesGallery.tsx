@@ -1,6 +1,6 @@
 // One move of the library on a small stage, for the sheet `cutroom gfx moves`.
 import React from "react"
-import { AbsoluteFill, useCurrentFrame } from "remotion"
+import { AbsoluteFill, Freeze, useCurrentFrame } from "remotion"
 import { Button, Cursor, Icon } from "./kit"
 import gallery from "./moves-gallery.json"
 import { along, camera, countUp, cursorPath, ease, exit, gather, iris, maskRise, morph, popIn, press, rectStyle, rise, shake, slideIn, squash, sweep, typeOn, wordRise, zoomThrough } from "./moves"
@@ -46,6 +46,13 @@ function Demo({ move, f }: { move: string; f: number }) {
     case "exit": { const e = exit(f, 30, { duration: 14, distance: 60 }); return <div style={center}><div style={{ ...card, ...text, padding: "22px 34px", ...e }}>Уходит</div></div> }
     default: return null
   }
+}
+
+/** The whole sheet in one render: a run of `frames` for every move, in the gallery's order. */
+export function MovesSheet({ frames }: { frames: number[] }) {
+  const n = useCurrentFrame()
+  const move = gallery[Math.min(gallery.length - 1, Math.floor(n / frames.length))].name
+  return <Freeze key={n} frame={frames[n % frames.length]}><MovesGallery move={move} /></Freeze>
 }
 
 export function MovesGallery({ move }: { move: string }) {

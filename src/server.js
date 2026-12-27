@@ -287,6 +287,12 @@ route("PUT", "/api/settings", async (req, res) => {
     if (!isJobConcurrency(body.jobConcurrency)) throw new HttpError(400, `Одновременно можно от 1 до ${MAX_CONCURRENCY} роликов`);
     setSetting("jobConcurrency", body.jobConcurrency);
   }
+  if (body.claudePlanUsd !== undefined) {
+    // What the Claude plan costs a month (or the part of it Cutroom uses); null goes back to the signed-in account's plan.
+    const usd = body.claudePlanUsd === null || body.claudePlanUsd === "" ? null : Number(body.claudePlanUsd);
+    if (usd !== null && !(usd > 0 && usd <= 100000)) throw new HttpError(400, "Цена подписки — число долларов в месяц больше нуля");
+    setSetting("claudePlanUsd", usd);
+  }
   if (body.defaults) setSetting("defaults", { ...getSetting("defaults", {}), ...body.defaults });
   if (body.onboarded !== undefined) setSetting("onboarded", Boolean(body.onboarded));
   send(res, 200, stateSnapshot());
