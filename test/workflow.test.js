@@ -5,6 +5,15 @@ import { isFullFrame, validateGraphics, GRAPHICS_FORMAT } from "../src/graphics.
 import { overlayText } from "../src/scenes.js";
 import { steps } from "../src/workflow.js";
 
+test("unused inherited text does not force a removed demo back into the map", async () => {
+  const { activeSources } = await import("../src/scenes.js");
+  const files = [{file:"custom/Old.tsx",code:"Old"}, {file:"custom/New.tsx",code:"New"}];
+  const graphics = {overlays:[{type:"custom",component:"New"}]};
+  assert.deepEqual(activeSources(files,graphics),[files[1]]);
+  files[1].code = "import Old from './Old'";
+  assert.deepEqual(activeSources(files,graphics),files);
+});
+
 const examples = JSON.parse((await readFile(new URL("../instructions/guide/actions.md", import.meta.url), "utf8")).split("```json")[2].split("```")[0]);
 const validate = (props) => validateGraphics({ format:GRAPHICS_FORMAT, overlays:[
   { id:"proof", type:"workflow", start:1, end:4, props }

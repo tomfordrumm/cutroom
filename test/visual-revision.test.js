@@ -5,6 +5,23 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { visualScope, assertVisual, checkScope, checkTimeline, seedVisual } from "../src/visual-revision.js";
 
+test("a PiP over two scenes can only be removed when its entire interval is editable", () => {
+  const g = structuredClone(graphics);
+  g.overlays[1].end = 3;
+  const next = structuredClone(g);
+  next.overlays.splice(1,1);
+  const sceneMap = structuredClone(map);
+  sceneMap.scenes[1].overlays = [];
+  const original = { ...scope, graphics:g };
+  assert.throws(() => checkScope(original, sceneMap, next), /защищено/);
+  const both = { ...original, targets: new Set(["body","cta"]) };
+  checkScope(both, sceneMap, next);
+  const gap = structuredClone(map);
+  gap.scenes[2].start = 2.2;
+  sceneMap.scenes[2].start = 2.2;
+  assert.throws(() => checkScope({...both,map:gap},sceneMap,next), /защищено/);
+});
+
 const scenes = ["hook", "body", "cta"].map((id, i) => ({ id, show: id, start: i, end: i+1, overlays: [id] }));
 const map = { scenes, format: "cutroom-scenes-v3" };
 const graphics = { overlays: scenes.map(({id,start,end}) => ({ id,start,end,type:"custom",component:"Demo",props:{} })),

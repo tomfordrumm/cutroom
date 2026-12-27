@@ -360,6 +360,15 @@ export async function critiqueProblems(dir, sceneCount, scenes = []) {
   return missed.length ? [`critique.md: проверь по задаче и отметь пунктом [id] сцены ${missed.map((s) => s.id).join(", ")}.`] : [];
 }
 
+// Inherited TSX files remain on disk when a layer is replaced. Do not
+// enforce their old copy as on-screen text. Keep the conservative full
+// check if a component may reference another file.
+export function activeSources(sources, graphics) {
+  const names = new Set((graphics?.overlays ?? []).filter(o => o.type === "custom").map(o => "custom/" + o.component + ".tsx"));
+  const used = sources.filter(s => names.has(s.file));
+  return used.some(s => /(?:from\s*|import\s*|require\s*\(|import\s*\()["']\.|require\.context/.test(s.code)) ? sources : used;
+}
+
 /** The scene check for a version folder, given its validated graphics. */
 export async function checkScenes(dir, graphics) {
   const { packet } = await loadVersion(dir);
@@ -367,5 +376,8 @@ export async function checkScenes(dir, graphics) {
   try { scenes = await readScenes(dir); } catch (error) { return { problems: [error.message], warnings: [], scenes: [] }; }
   const timeline = scenes?.format === SCENES_FORMAT
     ? JSON.parse(await readFile(path.join(dir, "timeline.json"), "utf8")) : null;
-  return reviewScenes({ graphics, scenes, timeline, speech: speechWords(packet), custom: await customText(dir), pack: await versionPack(dir), sources: await customSources(dir) });
+  const sources = activeSources(await customSources(dir), graphics);
+  const active = new Set(sources.map(s => s.file));
+  const custom = (await customText(dir)).filter(c => active.has(c.file));
+  return reviewScenes({ graphics, scenes, timeline, speech: speechWords(packet), custom, pack: await versionPack(dir), sources });
 }

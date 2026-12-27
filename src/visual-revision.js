@@ -91,9 +91,19 @@ export function checkScope({ map, graphics, targets }, nextMap, nextGraphics) {
     }
     for (const k of ["start", "end", "purpose"]) if (s[k] !== next[i][k]) locked(s.id + "." + k);
   });
-  const editable = list => list.filter(s => targets.has(s.id));
-  const free = (o, list) => !fixed.has(o.id) && editable(list).some(s =>
-    s.overlays?.includes(o.id) && o.start >= s.start && o.end <= s.end);
+  // A single mask may span several adjacent scenes, while only the first
+  // scene owns its id. Never cross an unselected scene or an uncovered gap.
+  const free = (o, list) => {
+    if (fixed.has(o.id) || !Number.isFinite(o.start) || !Number.isFinite(o.end)) return false;
+    const touched = list.filter(s => s.start < o.end && s.end > o.start).sort((a,b) => a.start - b.start);
+    if (!touched.some(s => s.overlays?.includes(o.id))) return false;
+    let covered = o.start;
+    for (const s of touched) {
+      if (!targets.has(s.id) || s.start > covered) return false;
+      covered = Math.max(covered, s.end);
+    }
+    return covered >= o.end;
+  };
   for (const o of overlays) {
     if (!free(o, scenes) || o.type === "zoom" || o.component === "CaptionPage" || Array.isArray(o.props?.words)) fixed.add(o.id);
   }
