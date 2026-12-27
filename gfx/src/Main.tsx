@@ -140,7 +140,7 @@ export function Main(p: MainProps) {
   const captionsHidden = layers.some((o) => o.props.hideCaptions === true && frame >= o.from && frame < o.to)
   // Captions over a light card switch style; over a full-frame clip or photo they stay as over video unless props.backdrop says otherwise.
   const backdrop = layers.some((o) => isFullFrame(o) && frame >= o.from && frame < o.to
-    && (o.props.backdrop === "graphic" || (o.props.backdrop !== "video" && o.type !== "image" && o.type !== "video"))) ? "graphic" : "video"
+    && (o.props.backdrop === "graphic" || (o.props.backdrop !== "video" && !(o.type === "workflow" && o.props.workflowStyle === "tech") && o.type !== "image" && o.type !== "video"))) ? "graphic" : "video"
   const isolate = p.isolate ?? null
   useLayoutCheck(isolate?.layer === "overlay" ? isolate.id : null, frame, u, p.shot ?? 0)
   const shown = isolate ? (isolate.layer === "overlay" ? layers.filter((o) => o.id === isolate.id) : []) : layers

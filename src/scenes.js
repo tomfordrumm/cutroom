@@ -95,6 +95,7 @@ export async function readScenes(dir) {
 export function overlayText(overlay) {
   const props = overlay.props ?? {};
   const messages = overlay.type === "chat" && Array.isArray(props.messages) ? props.messages.map((m) => clean(m?.text)).filter(Boolean) : [];
+  if (overlay.type === "workflow" && Array.isArray(props.names)) messages.push(...props.names);
   if (overlay.type === "workflow" && props.button) messages.push(clean(props.button));
   if (overlay.type === "workflow" && Array.isArray(props.sources)) messages.push(...props.sources);
   return [...messages, ...TEXT_KEYS.flatMap((key) => {

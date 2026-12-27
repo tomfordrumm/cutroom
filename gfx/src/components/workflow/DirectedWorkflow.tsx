@@ -1,0 +1,58 @@
+import React from "react"
+import { useCurrentFrame, useVideoConfig } from "remotion"
+import type { OverlayProps } from "../../types"
+import { joinState, ramp, sameSelection, type WorkflowAction as Action, type Trail } from "../workflowMotion"
+import { WorkflowStage, type Direction } from "./Stage"
+import { DocumentFile, InstructionSheet, ToolConnections } from "./Objects"
+import { Conversation, RecordList } from "./Records"
+
+export function WorkflowContent({ data, context, ...direction }: Direction & { data: Action; context?: Trail }) {
+  switch (data.step) {
+    case "brief":
+      return <InstructionSheet {...direction} items={data.items!} exclude={data.exclude} />
+    case "connect":
+      return <ToolConnections {...direction} items={data.items!} />
+    case "filter":
+    case "save":
+      return <RecordList {...direction} data={data} retained={sameSelection(context?.previous, data)} />
+    case "document":
+      return <DocumentFile {...direction} body={data.body!} file={data.text!} />
+    default:
+      return <Conversation {...direction} data={data} context={context} />
+  }
+}
+
+// A different art direction is a cut. Within one direction keep the shell,
+// dissolve only the contents and never stack two text planes.
+export function DirectedWorkflow({ props, theme }: OverlayProps) {
+  const current = props as Action & { trail?: Trail }
+  const style = current.workflowStyle!
+  const { fps, durationInFrames } = useVideoConfig()
+  const frame = useCurrentFrame()
+  const end = Math.max(1, durationInFrames - 1)
+  const previous = current.trail?.previous
+  const prior = previous?.workflowStyle === style ? previous : undefined
+  const { leaving, exit, enter } = joinState(current, prior, frame / fps, end / fps)
+  const data = leaving ? prior! : current
+  const context = leaving ? current.trail?.prior : current.trail
+  const progress = leaving ? 1 : frame / end
+  const portrait = !!data.portrait
+  const closed = portrait ? ramp(progress, 0.67, 0.74) : 1
+  const dir = { style, progress }
+  return (
+    <WorkflowStage {...dir} portrait={portrait} closed={closed} theme={theme} title={data.title}>
+      <div
+        style={{
+          minHeight: 610,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          opacity: leaving ? 1 - exit : enter,
+          transform: "translateY(" + (leaving ? -exit : 1 - enter) * 18 + "px)",
+        }}
+      >
+        <WorkflowContent {...dir} data={data} context={context} />
+      </div>
+    </WorkflowStage>
+  )
+}

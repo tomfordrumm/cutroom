@@ -53,7 +53,7 @@ export async function visualScope(video, comments, versions = null) {
       })) } : {}),
       program: r, words: r ? wordsAround(timeline, r.start, 0, r.end) : "" }];
   });
-  return { from, targets, map, graphics, context, timeline, brief: { number, mode: "visual", scenesFormat: map.format, scenes } };
+  return { from, targets, map, graphics, context, timeline, brief: { number, mode: "visual", scenesFormat: map.format, ...(graphics.workflowStyle && { workflowStyle:graphics.workflowStyle }), scenes } };
 }
 
 export async function seedVisual(scope, dir) {

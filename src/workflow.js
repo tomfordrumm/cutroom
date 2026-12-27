@@ -1,6 +1,12 @@
 // Supported actions share a single, data-only overlay contract.
 export const steps = ["connect", "brief", "filter", "save", "document", "open", "reply", "send"];
 
+export const workflowStyles = ["realistic", "editorial", "tech"];
+
+export function workflowStyleError(style) {
+  return style === undefined || workflowStyles.includes(style) ? null : "workflowStyle: " + workflowStyles.join(", ");
+}
+
 export function workflowProblems(props) {
   const { step, title, items, body, text, button } = props ?? {};
   const errors = [];
@@ -10,7 +16,16 @@ export function workflowProblems(props) {
       errors.push(key + ": нужен текст до " + max + " символов");
   };
   required("title", title, 44);
-  const { sources, highlights, portrait } = props;
+  const { sources, highlights, portrait, workflowStyle, names, exclude } = props;
+  const styleError = workflowStyleError(workflowStyle);
+  if (styleError) errors.push(styleError);
+  if (names !== undefined) {
+    if (!workflowStyle || !["filter", "save", "open"].includes(step) || !Array.isArray(names) || names.length !== items?.length)
+      errors.push("names: по одному имени на строку filter/save/open с workflowStyle");
+    else names.forEach(s => required("name", s, 24));
+  }
+  if (exclude !== undefined && (!workflowStyle || step !== "brief" || !Number.isInteger(exclude) || exclude < 0 || exclude >= items?.length))
+    errors.push("exclude: индекс исключаемой строки brief с workflowStyle, начиная с нуля");
   if (portrait != null && (step !== "brief" || typeof portrait !== "boolean")) errors.push("portrait только для brief");
   if (sources != null) {
     if (!["filter","save","open"].includes(step) || !Array.isArray(sources) || sources.length !== items?.length)

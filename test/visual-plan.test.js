@@ -92,3 +92,21 @@ test("worker reports only a bounded deduplicated list to the next session",()=>{
   assert.equal(text.match(/issue/g).length,1);
   assert.ok(text.length<3100);
 });
+
+test("a visual revision keeps the global direction and styles only the targeted actions", () => {
+  const input = structuredClone(scope);
+  input.graphics.workflowStyle = "editorial";
+  const run = (workflowStyle) => compileVisual(input,{workflowStyle,scenes:{demo:{...patch,actions:[
+    patch.actions[0],{...patch.actions[1],names:["Alex","Mira"],workflowStyle:"realistic"},
+  ]}}});
+  const styles = result => result.graphics.overlays.filter(o=>o.type==="workflow").map(o=>o.props.workflowStyle);
+  assert.deepEqual(styles(run()),["editorial","realistic"]);
+  Object.assign(input.graphics.overlays[2],{type:"workflow",props:{...patch.actions[0],workflowStyle:"tech"}});
+  assert.deepEqual(styles(run()),["tech","realistic"]);
+  const result = run("editorial");
+  assert.deepEqual(styles(result),["editorial","realistic"]);
+  assert.ok(result.map.scenes[1].text.includes("Mira"));
+  assert.equal(run("realistic").graphics.workflowStyle,"editorial");
+  assert.deepEqual(result.graphics.overlays[0],scope.graphics.overlays[0]);
+  assert.throws(()=>run("unknown"),/workflowStyle/);
+});

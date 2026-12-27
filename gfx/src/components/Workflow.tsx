@@ -1,8 +1,9 @@
 import React from "react"
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion"
 import { safeArea, useLayout } from "../layout"
+import { DirectedWorkflow } from "./workflow/DirectedWorkflow"
 import type { OverlayProps, Theme } from "../types"
-import { disclosure, joinState, ramp, sameSelection, type Action, type Trail } from "./workflowMotion"
+import { disclosure, joinState, ramp, sameSelection, type WorkflowAction as Action, type Trail } from "./workflowMotion"
 
 type Style = React.CSSProperties
 const mix = (a:number,b:number,p:number) => a+(b-a)*p
@@ -68,9 +69,14 @@ function marked(value:string|undefined, phrase:string|undefined, accent:string) 
   return <>{value.slice(0,pos)}<span style={{boxShadow:"inset 0 -0.23em "+accent+"55"}}>{value.slice(pos,pos+phrase.length)}</span>{value.slice(pos+phrase.length)}</>
 }
 
-export function Workflow({props,width,height,theme:t,u}:OverlayProps) {
+export function Workflow(input: OverlayProps) {
+  return input.props.workflowStyle ? <DirectedWorkflow {...input}/> : <ClassicWorkflow {...input}/>
+}
+
+function ClassicWorkflow({props,width,height,theme:t,u}:OverlayProps) {
   const current = props as Action & {trail?:Trail}
-  const {previous,prior} = current.trail ?? {}
+  const {previous:adjacent,prior} = current.trail ?? {}
+  const previous = adjacent?.workflowStyle ? undefined : adjacent
   const frame = useCurrentFrame()
   const {durationInFrames,fps} = useVideoConfig()
   const end = Math.max(1,durationInFrames-1)

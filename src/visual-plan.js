@@ -4,7 +4,7 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
 import { checkScope, protectedLayers } from "./visual-revision.js";
-import { workflowProblems } from "./workflow.js";
+import { workflowProblems, workflowStyleError } from "./workflow.js";
 
 const read = async (dir, name) => readFile(path.join(dir,name), "utf8").catch(e => {
   if (e.code !== "ENOENT") throw e;
@@ -21,6 +21,8 @@ export function compileVisual(scope, plan) {
     if (!filled(plan.thread)) fail("thread должен быть строкой");
     map.thread = plan.thread;
   }
+  const styleError = workflowStyleError(plan.workflowStyle);
+  if (styleError) fail(styleError);
   const { fixed } = protectedLayers(scope);
   for (const [id, patch] of Object.entries(plan.scenes)) {
     if (!scope.targets.has(id)) fail("недоступная сцена " + id);
@@ -43,6 +45,9 @@ export function compileVisual(scope, plan) {
       if (!Number.isFinite(at) || (!i && at !== 0)) fail(id + ": at — секунды от начала слоя, первый at=0");
       if (presenter && !i) props.portrait = true;
       else if (props.portrait) fail(id + ": укажи presenter");
+      // A revision is scoped. Never change the global default on an existing cut.
+      const inherited = plan.workflowStyle ?? (original.type === "workflow" ? original.props?.workflowStyle : undefined) ?? graphics.workflowStyle;
+      if (props.workflowStyle === undefined && inherited !== undefined) props.workflowStyle = inherited;
       const errors = workflowProblems(props);
       if (errors.length) fail(id + ": " + errors.join(", "));
       return { id: i ? replace + "-" + i : replace, type: "workflow", start: +(original.start + at).toFixed(6), props };
@@ -63,7 +68,7 @@ export function compileVisual(scope, plan) {
     scene.overlays = scene.overlays.flatMap(swap);
     graphics.overlays = graphics.overlays.flatMap(o => o === original ? parts : remove.includes(o.id) ? [] : [o]);
     scene.text = [...new Set(parts.flatMap(({props:p}) =>
-      [p.title, ...(p.items ?? []), p.body, p.text, p.button, ...(p.sources ?? [])]).filter(Boolean))];
+      [p.title, ...(p.items ?? []), p.body, p.text, p.button, ...(p.sources ?? []), ...(p.names ?? [])]).filter(Boolean))];
     for (const k of ["show","adds","carry","reading","before","action","result","device"]) {
       if (patch[k] !== undefined) scene[k] = patch[k];
     }

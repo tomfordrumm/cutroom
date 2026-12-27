@@ -65,3 +65,23 @@ test("lift the selected result only if subject and source match, keep a continuo
   assert.equal(joinState(send,reply,0,2).enter,1)
   assert.equal(joinState({...send,text:"Other"},reply,0,2).enter,0)
 })
+
+test("same person retains the selection and only a matching adjacent reply reserves space",()=>{
+  const layers=fixture()
+  for(const layer of layers) layer.props.workflowStyle="editorial"
+  const [,,filter,save,,open,reply]=layers
+  filter.props.names=["Jo","Pat"]
+  save.props.names=open.props.names=["Pat","Lee"]
+  assert.ok(sameSelection(filter.props,save.props))
+  assert.ok(!sameSelection(filter.props,{...save.props,names:["Mel","Lee"]}))
+  const trails=workflowTrails(layers)
+  assert.equal(trails.get("reply").name,"Pat")
+  assert.equal(trails.get("send").name,"Pat")
+  assert.equal(trails.get("open").reply.text,"Answer")
+  assert.equal(workflowTrails([open,reply]).get("open").reply.text,"Answer")
+  for(const change of [{body:"Other"},{workflowStyle:"tech"},{step:"send"}])
+    assert.equal(workflowTrails([open,{...reply,props:{...reply.props,...change}}]).get("open")?.reply,undefined)
+  reply.from++
+  assert.equal(workflowTrails(layers).get("open").reply,undefined)
+  assert.equal(workflowTrails(layers).get("send").name,undefined)
+})

@@ -1,6 +1,11 @@
 import type { PlacedOverlay } from "../types"
 
-export type Action = {
+export type WorkflowStyle = "realistic" | "editorial" | "tech"
+
+export type WorkflowAction = {
+  workflowStyle?: WorkflowStyle
+  names?: string[]
+  exclude?: number
   step: "brief" | "connect" | "filter" | "save" | "document" | "open" | "reply" | "send"
   title: string
   items?: string[]
@@ -11,14 +16,17 @@ export type Action = {
   sources?: string[]
   highlights?: string[]
 }
+type Action = WorkflowAction
+
 type Context = {
   tools?: string[]
   instruction?: boolean
   file?: string
   source?: string
+  name?: string
 }
 
-export type Trail = Context & { previous?: Action; prior?: Context }
+export type Trail = Context & { previous?: Action; prior?: Context; reply?: Action }
 
 // Only adjacent actions share an object. A gap or a new brief starts from scratch.
 // Do not carry prior messages into an unrelated thread.
@@ -28,11 +36,18 @@ export function workflowTrails(layers: PlacedOverlay[]) {
   for (const [i, row] of rows.entries()) {
     const prior = rows[i-1]
     const action = row.props as Action
+    // Reserve the upcoming answer's space before opening the message, even
+    // when the sequence starts directly on the inbox.
+    const next = rows[i+1]
+    const reply = next?.props as Action | undefined
+    if (action.workflowStyle && action.step === "open" && next?.from === row.to &&
+        reply?.step === "reply" && reply.workflowStyle === action.workflowStyle && reply.body === action.body)
+      trails.set(row.id, {reply})
     if (!prior || prior.to !== row.from || action.step === "brief") continue
     const previous = prior.props as Action
     const before = trails.get(prior.id)
-    const trail: Trail = { previous, prior: before && {
-      tools:before.tools, instruction:before.instruction, file:before.file, source:before.source,
+    const trail: Trail = { ...trails.get(row.id), previous, prior: before && {
+      tools:before.tools, instruction:before.instruction, file:before.file, source:before.source, name:before.name,
     }}
     if (action.step === "connect") trail.instruction = previous.step === "brief"
     if (["filter", "save", "document"].includes(action.step)) {
@@ -41,6 +56,7 @@ export function workflowTrails(layers: PlacedOverlay[]) {
     if (action.step === "open" && previous.step === "document") trail.file = previous.text
     if ((action.step === "reply" || action.step === "send") && previous.body === action.body) {
       trail.file = before?.file
+      trail.name = previous.step === "open" ? previous.names?.[0] : before?.name
       trail.source = previous.step === "open" ? previous.sources?.[0] : before?.source
     }
     trails.set(row.id, trail)
@@ -74,5 +90,5 @@ export function sameSelection(previous:Action | undefined, current:Action) {
   if (previous?.step !== "filter" || current.step !== "save") return false
   const label = current.items?.[0]
   return Boolean(label && previous.items?.[1]?.startsWith(label) &&
-    previous.sources?.[1] === current.sources?.[0])
+    previous.sources?.[1] === current.sources?.[0] && previous.names?.[1] === current.names?.[0])
 }

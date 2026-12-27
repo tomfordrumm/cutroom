@@ -99,3 +99,16 @@ const state = chatAt([
 - Содержимое настоящее по смыслу ролика: реальный вопрос, правдоподобный ответ, настоящие пункты настроек. Придуманное перечисли в `reply.md`.
 - Причина видна: курсор кликает, вопрос печатается, переключатель щёлкает — и только потом меняется экран.
 - Сквозной образ держи одним компонентом и двигай его через сцены: окно вырастает, сжимается, отъезжает, камера летит в деталь. Неподвижная рамка с меняющимся содержимым переносом не считается: `gfx review` поймает такой стык.
+
+## Компоненты демонстраций
+
+Встроенный слой `workflow` сам управляет таймингом и переходами (см. `guide/actions.md`). Для собственных сцен доступны импорты из `cutroom`. Передавай `style` типа `WorkflowStyle` и локальный `progress` от 0 до 1.
+
+- `WorkflowContent` принимает `data` типа `WorkflowAction` и рисует действие без фона. `WorkflowStage` оборачивает содержимое в выбранное оформление. Передай ему также `title`, `theme`, `portrait={false}`, `closed={1}`. Для тёмного полноэкранного custom задай `props.backdrop: "video"` для светлых субтитров.
+- По отдельности доступны `InstructionSheet` (items, exclude?), `ToolConnections` (items), `DocumentFile` (body, file), `RecordList` (data с filter или save), `Conversation` (data с open, reply или send). `ToolSymbol` принимает только name и size в пикселях.
+
+```tsx
+import { ToolConnections } from "cutroom"
+
+<ToolConnections style="tech" progress={progress} items={["Почта", "CRM"]} />
+```
