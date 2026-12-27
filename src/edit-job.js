@@ -23,6 +23,7 @@ import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js"
 import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderAudio } from "@openroughcut/core/render-audio.js";
 import { run } from "@openroughcut/core/process.js";
+import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
 import { currentReview } from "./review-key.js";
 import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
@@ -346,7 +347,8 @@ async function answerWrittenSince(dir, since) {
 }
 
 async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
-  const instructions = await readFile(path.join(config.paths.instructions, "AGENTS.md"), "utf8");
+  const scoped = previous?.mode === "visual";
+  const instructions = await readFile(path.join(config.paths.instructions, scoped ? "visual.md" : "AGENTS.md"), "utf8");
   await writeFile(path.join(dir, "AGENTS.md"), instructions);
   await writeFile(path.join(dir, "CLAUDE.md"), instructions);
   await writeFile(path.join(dir, "taste.md"), (await readText(path.join(config.paths.taste, "profile.md"))) || "Профиль вкуса пока пуст.\n");
@@ -366,7 +368,7 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
   await writeFile(path.join(dir, "media.md"), mediaMarkdown(materials));
   await writeJson(path.join(dir, "request.json"), {
     video: { id: video.id, title: video.title },
-    brief: video.brief,
+    brief: scoped ? undefined : video.brief,
     comments,
     source: { path: sourcePath, durationSeconds: media.duration, width: media.width, height: media.height, frameRate: media.frameRate },
     previousVersion: previous,
@@ -404,7 +406,7 @@ async function previousVersion(video) {
 }
 
 /** The previous version's answer is this version's starting point; the agent changes only what is asked. */
-async function inheritPrevious(video, dir) {
+async function inheritPrevious(video, dir, scoped = false) {
   if (!video.latest_version) return;
   const from = path.join(videoDir(video.id), "versions", versionName(video.latest_version));
   for (const name of ["decisions.json", "overrides.json", "graphics.json", "scenes.json"]) {
@@ -425,7 +427,7 @@ async function inheritPrevious(video, dir) {
   // Files the previous graphics used stay available even if removed from the library since.
   // Hard links: nothing writes into media/ in place (freezeMedia replaces a file), and a
   // copy here doubled every video and picture of the edit with each new version.
-  if (await exists(path.join(from, "media"))) await linkTree(path.join(from, "media"), path.join(dir, "media"));
+  if (!scoped && await exists(path.join(from, "media"))) await linkTree(path.join(from, "media"), path.join(dir, "media"));
 }
 
 /** Copies a folder as hard links to the same files; copies a file where a link fails. */
@@ -519,6 +521,7 @@ export async function runEditJob(job, { signal }) {
   // Pending comments belong to this version's request from now on; ones left during a pause go to the next.
   if (!resume) db.prepare("UPDATE messages SET version = ? WHERE video_id = ? AND role = 'user' AND version IS NULL").run(number, video.id);
   const comments = await commentsFor(video.id, number);
+  const scope = await visualScope(video, comments);
 
   const prepared = await prepareAnalysis(video.id, sourcePath, { signal, step });
   const { media, sounds, silences, faces, fingerprint, settings } = prepared;
@@ -529,7 +532,13 @@ export async function runEditJob(job, { signal }) {
   let { packet, applied } = packetWithDictionary(prepared.packet, entries);
   // Loudness settings, frozen like the dictionary: a final render later sounds like this preview.
   let context;
-  if (resume && await exists(path.join(dir, "context.json"))) {
+  if (scope) {
+    context = scope.context;
+    assertSameSource(prepared.packet, context.fingerprint, context.media.duration, "Визуальная правка");
+    entries = context.dictionary ?? [];
+    ({ packet, applied } = packetWithDictionary(prepared.packet, entries));
+    if (!resume) await writeJson(path.join(dir, "context.json"), context);
+  } else if (resume && await exists(path.join(dir, "context.json"))) {
     // Continuing: the version keeps what it was frozen with, and its folder as the agent left it.
     context = await readJson(path.join(dir, "context.json"));
     entries = context.dictionary ?? entries;
@@ -546,10 +555,12 @@ export async function runEditJob(job, { signal }) {
     const pack = await versionPack(dir);
     packInfo = pack ? { id: pack.id, name: pack.name, version: pack.version } : null;
   } else {
-    const previous = await previousVersion(video);
-    await inheritPrevious(video, dir);
-    packInfo = await snapshotPack(await resolvePack(getSetting("pack", DEFAULT_PACK)), dir);
+    const previous = scope?.brief ?? await previousVersion(video);
+    await inheritPrevious(video, dir, Boolean(scope));
+    if (scope) await seedVisual(scope, dir);
+    else packInfo = await snapshotPack(await resolvePack(getSetting("pack", DEFAULT_PACK)), dir);
     const pack = await versionPack(dir);
+    if (scope) packInfo = pack ? { id: pack.id, name: pack.name, version: pack.version } : null;
     const materials = await materialsFor(video.id);
     await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts: context.wordCuts, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
   }
@@ -558,6 +569,7 @@ export async function runEditJob(job, { signal }) {
   let agentRun = null;
   let passedReview = null;
   if (agent === "none") {
+    if (scope) throw new Error("Для /visual нужен монтажёр.");
     step("agent", "Агент не подключён: беру решения детектора");
     if (!(await exists(path.join(dir, "decisions.json")))) {
       await writeJson(path.join(dir, "decisions.json"), { format: DECISIONS_FORMAT, review: "review.json", keep: [], remove: [], cut: [], notes: "Решения детектора без агента." });
@@ -614,6 +626,7 @@ export async function runEditJob(job, { signal }) {
         if (result.exitCode !== 0 && !(await answerWrittenSince(dir, agentStarted))) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
+        await assertVisual(scope, dir);
         answer = await validateVersion(dir, packet, media.duration);
         await ensureDirection(dir);
       } catch (error) {
@@ -647,6 +660,7 @@ export async function runEditJob(job, { signal }) {
             layout ? `Проверка раскладки (cutroom gfx review) нашла ошибки:\n${layout}` : null,
             sceneProblems.length ? `Карта сцен и текст на экране (cutroom gfx check):\n${sceneProblems.join("\n")}` : null,
             slides.length ? `Стыки полноэкранных сцен (cutroom gfx review):\n${slides.join("\n")}` : null,
+            scope ? "Исправь только разрешённые сцены и проверь их командой cutroom review --scene ID." :
             "Исправь план или его реализацию. Для v3 проверь cutroom scenes check. Обнови critique.md по задачам сцен. Запусти cutroom gfx check и cutroom gfx review и посмотри лист кадров. Остальное не меняй. Допиши в reply.md, что исправил.",
           ].filter(Boolean).join("\n\n");
           passedReview = null; // Another attempt can change layout even for a text-only failure.
@@ -679,11 +693,15 @@ export async function runEditJob(job, { signal }) {
   const finalGraphics = await readGraphics(dir);
   if (finalGraphics) {
     const checked = validateGraphics(finalGraphics, { duration: media.duration, custom: await customComponents(dir), pack: await versionPack(dir), media: { videoId: video.id, versionDir: dir } });
-    frozenMedia = await freezeMedia(dir, graphicsMediaRefs(checked), video.id);
+    const refs = graphicsMediaRefs(checked);
+    // Existing frozen media must not be refreshed from a changed library.
+    const preserved = new Set(scope ? graphicsMediaRefs(scope.graphics) : []);
+    frozenMedia = [...refs.filter(r => preserved.has(r)), ...await freezeMedia(dir, refs.filter(r => !preserved.has(r)), video.id)];
   }
 
   const cut = await buildCut(dir, { signal, onProgress: (message, percent) => step("render", message, percent) });
   const { plan, analysis, timeline } = cut;
+  checkTimeline(scope, timeline);
   const previewSize = previewResolution(media);
   let graphicsResult = null;
   const previewGraphics = await readGraphics(dir);
@@ -750,6 +768,7 @@ export async function runEditJob(job, { signal }) {
   await writeJson(path.join(dir, "build.json"), {
     agent,
     agentRun,
+    visualScenes: scope ? [...scope.targets] : undefined,
     stageUsage: agentRun ? await stageUsage(path.join(dir, "agent.log")).catch(() => null) : null,
     pack: packInfo,
     layoutReview: layoutReview ? { status: layoutReview.status, checkedAt: layoutReview.checkedAt, key: layoutReview.key, error: layoutReview.error } : null,

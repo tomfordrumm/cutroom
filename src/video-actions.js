@@ -2,6 +2,7 @@
 // or the Telegram bot. Errors carry an HTTP-like `status` for the API.
 import { stat } from "node:fs/promises";
 import path from "node:path";
+import { isVisual, visualScope } from "./visual-revision.js";
 import { agentStatus, AGENT_LABELS } from "./agent.js";
 import { versionName } from "./config.js";
 import { activeJob, addMessage, db, enqueueJob, getSetting, getVideo, resumeJob, updateVideo } from "./db.js";
@@ -42,6 +43,13 @@ export async function addComment(videoId, { body, refVersion = null, atSeconds =
   if (!text) throw new ActionError(400, "Пустое сообщение");
   const pinned = refVersion != null && atSeconds != null && Number.isFinite(Number(atSeconds));
   const pin = pinned ? await commentPin(videoId, refVersion, atSeconds, endSeconds) : {};
+  if (isVisual([{ body: text }])) {
+    try {
+      await visualScope(getVideo(videoId), [{ body: text, at: pinned ? {
+        version: versionName(Number(refVersion)), programSeconds: pin.atSeconds, programEndSeconds: pin.endSeconds,
+      } : null }]);
+    } catch (e) { throw new ActionError(400, e.message); }
+  }
   if (!Array.isArray(attachments)) throw new ActionError(400, "attachments — список файлов");
   const files = [...new Set(attachments.map((name) => safeName(name)))];
   for (const name of files) {
