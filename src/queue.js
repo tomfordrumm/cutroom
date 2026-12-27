@@ -12,6 +12,14 @@ export function isJobConcurrency(value) {
   return Number.isInteger(value) && value >= 1 && value <= MAX_CONCURRENCY;
 }
 
+/**
+ * CPU threads for Whisper: 8 hear the same words as whisper-cli's own 4, about 1.5 times faster;
+ * more add little. Two cores stay for the picture, and parallel edits share the rest.
+ */
+export function whisperThreads({ set = null, cpus = os.availableParallelism(), jobs = 1 } = {}) {
+  return set ?? Math.max(Math.min(4, cpus), Math.min(8, Math.floor((cpus - 2) / jobs)));
+}
+
 /** What the server has, to suggest a setting. Inside Docker this is the VM's share. */
 export function machine() {
   const cpus = os.availableParallelism?.() ?? os.cpus().length;

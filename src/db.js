@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `);
 
+// Every poll of the board and of a video looks its rows up by video.
+db.exec("CREATE INDEX IF NOT EXISTS messages_video ON messages(video_id, id); CREATE INDEX IF NOT EXISTS jobs_video ON jobs(video_id, id);");
+
 // Comments pinned to a moment or a stretch of a version: program time (what the
 // author watched), source time (what the agent edits) and the words spoken there.
 // A stretch also has an end; a point comment leaves the end columns empty.

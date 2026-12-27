@@ -27,6 +27,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,7 @@ import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderVideo } from "@openroughcut/core/render-video.js";
 import { storedSilences } from "./silences.js";
 import { measureLoudness } from "./sound.js";
-import { ensureSourceCopy, withSoundFrom } from "./source-copy.js";
+import { ensureSourceCopy, readKeptOnly } from "./source-copy.js";
 import { placeUnits, placeWords, segmentsFromKeeps } from "./timeline.js";
 import { wordCutOverrides } from "./word-cuts.js";
 
@@ -127,7 +128,16 @@ export async function readAnswer(dir, packet, duration, snapshot = null) {
 
 // The preview cut is a working copy: a faster x264 preset at the same quality target, with a keyframe every
 // half a second or so: stills and the player jump around in it, and every jump decodes from the last keyframe.
-export const previewRun = (command, args, options) => run(command, args.flatMap((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? ["veryfast", "-g", "15"] : [arg])), options);
+export const previewRun = (command, args, options) => run(command, args.flatMap((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? ["superfast", "-g", "15"] : [arg])), options);
+
+/** For renderVideo over the recording itself: only the kept stretches are decoded. */
+export const readRecording = (next = run) => readKeptOnly({ windows: 6, lead: 2, threads: Math.max(4, Math.min(8, os.availableParallelism())), next });
+
+/**
+ * What the graphics are drawn over is encoded once more after that: a faster preset at a higher quality,
+ * with close keyframes for the renderer's jumps between tabs.
+ */
+export const baseRun = (command, args, options) => run(command, args.flatMap((arg, i) => (args[i - 1] === "-preset" && arg === "medium" ? ["superfast", "-g", "15"] : args[i - 1] === "-crf" && arg === "18" ? ["14"] : [arg])), options);
 
 /** The recording's copy at the preview size, or null to read the recording. */
 export const previewSource = ({ analysisDir, sourcePath, media }, { signal, onProgress = () => {} } = {}) =>
@@ -220,7 +230,7 @@ async function renderCut(dir, cut, { signal, onProgress }) {
     onProgress("Рендер склейки", 0);
     // The picture from the recording's small copy, the sound from the recording.
     const copy = await previewSource(cut.version, { signal, onProgress });
-    const renderPreview = (input, output, options) => renderVideo(copy ?? input, output, { ...options, runCommand: copy ? withSoundFrom(input, previewRun) : previewRun });
+    const renderPreview = (input, output, options) => renderVideo(copy ?? input, output, { ...options, runCommand: copy ? readKeptOnly({ soundFrom: input, next: previewRun }) : readRecording(previewRun) });
     await exportPlan(plan, {
       format: "mp4", inputPath: sourcePath, outputPath: cutPath, media, projectResolution: previewResolution(media), signal,
       dependencies: { renderVideo: renderPreview },
