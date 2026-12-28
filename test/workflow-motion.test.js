@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { workflowTrails, joinState, disclosure, sameSelection } from "../gfx/src/components/workflowMotion.ts"
+import { sharedItems, sceneFocus, travel, keepUnits, workflowTrails, joinState, disclosure, sameSelection } from "../gfx/src/components/workflowMotion.ts"
 
 const steps = ["brief","connect","filter","save","document","open","reply","send"]
 const fixture = () => steps.map((step,i)=>({
@@ -84,4 +84,43 @@ test("same person retains the selection and only a matching adjacent reply reser
   reply.from++
   assert.equal(workflowTrails(layers).get("open").reply,undefined)
   assert.equal(workflowTrails(layers).get("send").name,undefined)
+})
+
+test("identity follows the same object across layouts but not delayed reveals, gaps or changed art",()=>{
+  const item={id:"object",picture:"bag",text:"100"}
+  const text={id:"quote",text:"same"}
+  const a={step:"compose",workflowStyle:"tech",rows:[[item,text]]}
+  const b={...a,rows:[[text],[{...item,text:"200"}]]}
+  assert.deepEqual([...sharedItems(a,b)],[["quote","cell"],["object","picture"]])
+  for (const change of [{at:1},{id:"different"},{picture:"box"},{id:undefined}])
+    assert.equal(sharedItems(a,{...b,rows:[[{...item,...change}]]}).size,0)
+  assert.equal(sharedItems(a,{...b,workflowStyle:"editorial"}).size,0)
+  const layers=[a,b].map((props,i)=>({id:i,type:"workflow",from:i*11,to:i*11+10,props}))
+  assert.equal(sharedItems(workflowTrails(layers).get(1)?.previous,b).size,0)
+})
+
+test("focus is frame deterministic, reversible and cannot carry into the next cue or cut",()=>{
+  const items=[{text:"later",focusAt:1.75},{text:"first",focusAt:1}]
+  assert.equal(sceneFocus(items,1.4,3).amount,1)
+  assert.equal(sceneFocus(items,1.4,3).item,items[1])
+  assert.equal(sceneFocus(items,1.75,3).amount,0)
+  assert.equal(sceneFocus(items,3,3),null)
+  assert.equal(sceneFocus(items,0,3),null)
+  assert.equal(sceneFocus(items,2.2,3).item,items[0])
+})
+
+test("travel maps bounding boxes through preview scale and reaches the resting pose",()=>{
+  const from={left:0,top:0,width:120,height:120}
+  const to={left:120,top:90,width:60,height:60}
+  assert.deepEqual(travel(from,to,0,120,120),{x:-180,y:-120,scale:2})
+  assert.deepEqual(travel(from,to,.5,120,120),{x:-90,y:-60,scale:1.5})
+  assert.equal(travel(from,to,1,120,120).scale,1)
+  assert.equal(travel(from,to,0,0,120),null)
+})
+
+test("unit spacing preserves every digit of weights, prices and percentages",()=>{
+  const text="500 г · 100 ₽, 1 кг · 220 ₽, 10 %"
+  const spaced=keepUnits(text)
+  assert.equal(spaced.replaceAll("\u00a0"," "),text)
+  assert.equal(spaced.split("\u00a0").length,6)
 })

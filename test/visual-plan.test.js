@@ -78,10 +78,11 @@ test("materialisation restores changed decisions and dictionary with no model, r
   await writeFile(path.join(from,"decisions.json"),'{"keep":[1]}');
   await writeFile(path.join(dir,"decisions.json"),'{}');
   await writeFile(path.join(dir,"dictionary.json"),'{}');
-  await writeFile(path.join(dir,"visual.json"),JSON.stringify({scenes:{demo:patch}}));
+  await writeFile(path.join(dir,"visual.json"),JSON.stringify({reply:"  Updated  ",scenes:{demo:patch}}));
   const check = () => materializeVisual({...scope,from},dir);
   assert.deepEqual((await check()).restored,["decisions.json","dictionary.json"]);
   assert.deepEqual((await check()).restored,[]);
+  assert.equal(await readFile(path.join(dir,"reply.md"),"utf8"),"Updated\n");
   await assertVisual({...scope,from},dir);
   assert.equal(JSON.parse(await readFile(path.join(dir,"graphics.json"))).overlays.length,4);
 });
@@ -112,12 +113,17 @@ test("a visual revision keeps the global direction and styles only the targeted 
 });
 
 test("compose uses action-local time, inherits the direction and maps copy but no rendering metadata",()=>{
-  const item={kind:"hero",text:"10",label:"Days",picture:"box",mark:"underline",markAt:1};
+  const item={id:"object",focusAt:1,kind:"hero",text:"10",label:"Days",picture:"box",mark:"underline",markAt:1};
   const action={step:"compose",title:"Offer",rows:[[item]]};
   const edit=(a)=>compileVisual(scope,{workflowStyle:"editorial",scenes:{demo:{...patch,actions:[a,patch.actions[1]]}}});
   const result=edit(action);
   assert.equal(result.graphics.overlays[1].props.workflowStyle,"editorial");
   assert.deepEqual(result.map.scenes[1].text,["Offer","Days","10","Pick","Reject","Keep","X","Y"]);
   assert.throws(()=>edit({...action,rows:[[{...item,markAt:2}]]}), /markAt/);
+  assert.throws(()=>edit({...action,rows:[[item],[item]]}),/уникальная/);
+  for (const focusAt of [0.25,2,"1"]) {
+    assert.throws(()=>edit({...action,rows:[[{...item,at:0.5,focusAt}]]}), /focusAt/);
+  }
+  assert.deepEqual(result.graphics.overlays[1].props.rows,[[item]]);
   assert.deepEqual(action.rows,[[item]]);
 });

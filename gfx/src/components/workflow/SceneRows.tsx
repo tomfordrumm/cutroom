@@ -1,6 +1,6 @@
 import React, { type ReactNode, type CSSProperties } from "react"
 import { useCurrentFrame, useVideoConfig } from "remotion"
-import { ramp, type SceneItem, type WorkflowStyle } from "../workflowMotion"
+import { ramp, sceneFocus, keepUnits, type SceneItem, type WorkflowStyle } from "../workflowMotion"
 import { blue, ice, serif, center, shadow } from "./Stage"
 import { ScenePicture } from "./ScenePicture"
 
@@ -67,8 +67,19 @@ type ElementProps = Design & {
   columns?: number
   pictureSize?: number
   maximum?: number
+  focus?: number
+  dim?: number
 }
-export function SceneElement({ style, item, seconds, columns = 1, pictureSize = 232, maximum = 1 }: ElementProps) {
+export function SceneElement({
+  style,
+  item,
+  seconds,
+  columns = 1,
+  pictureSize = 232,
+  maximum = 1,
+  focus = 0,
+  dim = 0,
+}: ElementProps) {
   const { kind = "text", text, label, picture, scale = 1, mark, at = 0, markAt = at } = item
   const dark = style === "tech",
     editorial = style === "editorial"
@@ -81,9 +92,11 @@ export function SceneElement({ style, item, seconds, columns = 1, pictureSize = 
   const hero = kind === "hero",
     short = text.length <= 12
   const textSize = chat
-    ? text.length > 45
-      ? 43
-      : 48
+    ? columns > 1
+      ? 39
+      : text.length > 45
+        ? 43
+        : 48
     : hero
       ? Math.min(columns === 1 ? 146 : 78, Math.max(52, Math.round(1350 / (columns * Math.max(1, text.length)))))
       : columns === 1
@@ -98,7 +111,7 @@ export function SceneElement({ style, item, seconds, columns = 1, pictureSize = 
             : text.length > 19
               ? 39
               : 45
-          : 36
+          : item.id ? (short ? 43 : 39) : 36
   const bg = dark ? (ask ? "#224969" : "#104653") : ask ? "#dcecff" : note ? "#ffedab" : "#fffefa"
   const face: CSSProperties = {
     position: "relative",
@@ -107,86 +120,95 @@ export function SceneElement({ style, item, seconds, columns = 1, pictureSize = 
     minWidth: 0,
     ...(chat || note
       ? {
-          padding: note ? "29px 44px" : "33px 40px",
+          padding: columns > 1 ? "28px 22px" : note ? "29px 44px" : "33px 40px",
           background: bg,
           boxShadow: editorial ? shadow : dark ? "inset 0 0 0 2px #cceeff33" : "0 9px 22px #1a30461c",
           borderRadius: editorial ? 6 : chat ? (ask ? "36px 36px 5px 36px" : "36px 36px 36px 5px") : 25,
           transform: editorial ? "rotate(" + (note ? -2 : ask ? 1 : -0.65) + "deg)" : undefined,
-          width: chat ? "93%" : "fit-content",
+          width: chat ? (columns > 1 ? "100%" : "93%") : "fit-content",
         }
       : { width: "100%", padding: "0 16px" }),
   }
   return (
     <div
+      data-scene-id={item.id}
       style={{
         display: "flex",
         flexDirection: "column",
         alignItems: chat ? (ask ? "flex-end" : "flex-start") : "center",
         minWidth: 0,
-        opacity: enter,
-        transform: "translateY(" + (1 - enter) * 36 + "px)",
+        opacity: enter * (1 - 0.35 * dim),
+        zIndex: focus > 0 ? 2 : undefined,
+        transform:
+          "translateY(" + (1 - enter) * 36 + "px) scale(" + (1 + focus * (columns > 1 ? 0.095 : 0.063)) + ")",
         textAlign: chat ? "left" : "center",
       }}
     >
       {picture && (
-        <div style={{ ...center, height: pictureSize, alignItems: "flex-end", marginBottom: 34 }}>
-          <ScenePicture picture={picture} size={pictureSize * scale} style={style} />
+        <div style={{ ...center, height: pictureSize, alignItems: "flex-end", marginBottom: item.id ? 22 : 34 }}>
+          <div data-scene-picture="" style={{ display: "flex" }}>
+            <ScenePicture picture={picture} size={pictureSize * scale} style={style} />
+          </div>
         </div>
       )}
-      <div style={face}>
-        {editorial && note && (
-          <div
-            style={{
-              position: "absolute",
-              width: 106,
-              height: 32,
-              background: "#e1d3b499",
-              top: -18,
-              left: "38%",
-              transform: "rotate(4deg)",
-            }}
-          />
-        )}
-        {label && (
-          <div
-            style={{
-              fontWeight: 650,
-              fontSize: columns === 3 ? 26 : 32,
-              color: accent,
-              letterSpacing: "-.01em",
-              marginBottom: 12,
-            }}
-          >
-            {label}
-          </div>
-        )}
-        <div
-          style={{
-            fontSize: textSize,
-            fontWeight: hero ? 780 : 630,
-            lineHeight: 1.13,
-            textWrap: "balance",
-            fontVariantNumeric: "tabular-nums",
-            ...(editorial && !chat ? serif : {}),
-            ...(hero ? { letterSpacing: "-.04em" } : {}),
-          }}
-        >
-          <InkMark mark={mark} style={style} progress={draw}>
-            {text}
-          </InkMark>
-        </div>
-        {kind === "bar" && (
-          <div style={{ height: 32, marginTop: 18, background: dark ? "#ffffff20" : "#19355618", borderRadius: 8 }}>
+      <div data-scene-copy={kind + "-" + columns} style={{ width: face.width, maxWidth: "100%" }}>
+        <div style={{ ...face, width: "100%" }}>
+          {editorial && note && (
             <div
               style={{
-                height: "100%",
-                borderRadius: 8,
-                background: accent,
-                width: 100 * ((item.value ?? 0) / (maximum || 1)) * ramp(seconds, at, at + 0.48) + "%",
+                position: "absolute",
+                width: 106,
+                height: 32,
+                background: "#e1d3b499",
+                top: -18,
+                left: "38%",
+                transform: "rotate(4deg)",
               }}
             />
+          )}
+          {label && (
+            <div
+              style={{
+                fontWeight: 650,
+                fontSize: columns === 3 ? 26 : 32,
+                color: accent,
+                letterSpacing: "-.01em",
+                marginBottom: mark === "ring" ? 29 : 12,
+              }}
+            >
+              {label}
+            </div>
+          )}
+          <div
+            style={{
+              fontSize: textSize,
+              fontWeight: hero ? 780 : 630,
+              lineHeight: 1.13,
+              textWrap: "balance",
+              fontVariantNumeric: "tabular-nums",
+              ...(editorial && !chat ? serif : {}),
+              ...(hero ? { letterSpacing: "-.04em" } : {}),
+            }}
+          >
+            <InkMark mark={mark} style={style} progress={draw}>
+              {item.id ? keepUnits(text) : text}
+            </InkMark>
           </div>
-        )}
+          {kind === "bar" && (
+            <div
+              style={{ height: 32, marginTop: 18, background: dark ? "#ffffff20" : "#19355618", borderRadius: 8 }}
+            >
+              <div
+                style={{
+                  height: "100%",
+                  borderRadius: 8,
+                  background: accent,
+                  width: 100 * ((item.value ?? 0) / (maximum || 1)) * ramp(seconds, at, at + 0.48) + "%",
+                }}
+              />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -196,8 +218,9 @@ export function SceneElement({ style, item, seconds, columns = 1, pictureSize = 
 // revealing an item cannot move its neighbours or change the shared axis.
 export function SceneRows({ style, rows, seconds }: Design & { rows: SceneItem[][]; seconds?: number }) {
   const frame = useCurrentFrame(),
-    { fps } = useVideoConfig()
+    { fps, durationInFrames } = useVideoConfig()
   const t = seconds ?? frame / fps
+  const focus = sceneFocus(rows.flat(), t, (durationInFrames - 1) / fps)
   const maximum = Math.max(0, ...rows.flatMap((row) => row.map((i) => (i.kind === "bar" ? (i.value ?? 0) : 0))))
   const pictured = rows.filter((row) => row.some((i) => i.picture)).length
   return (
@@ -232,6 +255,8 @@ export function SceneRows({ style, rows, seconds }: Design & { rows: SceneItem[]
                 columns={row.length}
                 style={style}
                 seconds={t}
+                focus={focus?.item === item ? focus.amount : 0}
+                dim={focus && focus.item !== item ? focus.amount : 0}
                 pictureSize={size}
                 maximum={maximum}
               />

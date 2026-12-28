@@ -3,6 +3,8 @@ import type { PlacedOverlay } from "../types"
 export type WorkflowStyle = "realistic" | "editorial" | "tech"
 
 export type SceneItem = {
+  id?: string
+  focusAt?: number
   kind?: "text" | "hero" | "note" | "ask" | "answer" | "bar"
   text: string
   label?: string
@@ -104,4 +106,59 @@ export function sameSelection(previous:Action | undefined, current:Action) {
   const label = current.items?.[0]
   return Boolean(label && previous.items?.[1]?.startsWith(label) &&
     previous.sources?.[1] === current.sources?.[0] && previous.names?.[1] === current.names?.[0])
+}
+
+// A new reveal or unrelated object is a cut. Match by identity, not by
+// grid position. Repeated icons can represent different things.
+export function sharedItems(previous:Action | undefined, current:Action) {
+  const matches = new Map<string,"picture" | "cell">()
+  if (previous?.step !== "compose" || current.step !== "compose" ||
+      previous.workflowStyle !== current.workflowStyle) return matches
+  const byId = new Map(previous.rows?.flat().map(i=>[i.id,i] as const))
+  for (const item of current.rows?.flat() ?? []) {
+    if (!item.id || item.at) continue
+    const old = byId.get(item.id)
+    if (!old || old.picture !== item.picture) continue
+    if (item.picture) matches.set(item.id,"picture")
+    else if (item.text === old.text && item.label === old.label && item.kind === old.kind)
+      matches.set(item.id,"cell")
+  }
+  return matches
+}
+
+// A single, short, reversible emphasis. Clamp it to the next cue and
+// the last frame so that a join always starts from the actual resting pose.
+export function sceneFocus(items:SceneItem[], seconds:number, end:number) {
+  let active:SceneItem | undefined
+  let next = end
+  for (const item of items) {
+    const at = item.focusAt
+    if (at === undefined) continue
+    if (at > seconds) next = Math.min(next, at)
+    else if (!active || active.focusAt! < at) active = item
+  }
+  if (!active || seconds >= end) return null
+  const start = active.focusAt!
+  const t = (seconds-start)/Math.min(1.42,next-start)
+  if (t >= 1) return null
+  return { item:active, amount:ramp(t,0,.26)*(1-ramp(t,.66,1)) }
+}
+
+type Box = {left:number;top:number;width:number;height:number}
+
+// Offsets are measured in screen pixels and applied in the destination
+// element's own units. Use uniform scale, including for changing text widths.
+export function travel(from:Box, to:Box, progress:number, localWidth:number, localHeight:number) {
+  if (Math.min(from.width,from.height,to.width,to.height,localWidth,localHeight)<=0) return null
+  const remaining=1-progress
+  return {
+    x:(from.left-to.left+(from.width-to.width)/2)*localWidth/to.width*remaining,
+    y:(from.top-to.top+(from.height-to.height)/2)*localHeight/to.height*remaining,
+    scale:1+(Math.min(from.width/to.width,from.height/to.height)-1)*remaining
+  }
+}
+
+// Keep a number and its unit on the same line without changing the value.
+export function keepUnits(text:string) {
+  return text.replace(/(\d) (?=₽|кг|г(?:\s|$)|%)/g, (_,digit) => digit + "\u00a0")
 }

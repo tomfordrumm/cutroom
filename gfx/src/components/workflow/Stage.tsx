@@ -221,7 +221,7 @@ export function WorkflowStage({
           {number[1]}
         </span>
       )}
-      <span>{number?.[2] ?? title}</span>
+      <span style={openSurface ? { textWrap: "balance" } : undefined}>{number?.[2] ?? title}</span>
     </header>
   )
   const content = (

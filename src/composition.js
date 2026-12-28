@@ -2,7 +2,7 @@
 const kinds = ["text", "hero", "note", "ask", "answer", "bar"];
 const marks = ["ring", "underline", "strike", "highlight"];
 const objects = ["bag", "box", "sheet", "bottle"];
-const fields = new Set(["kind", "text", "label", "picture", "scale", "value", "mark", "at", "markAt"]);
+const fields = new Set(["id", "focusAt", "kind", "text", "label", "picture", "scale", "value", "mark", "at", "markAt"]);
 
 export function compositionText(props) {
   if (props?.step !== "compose" || !Array.isArray(props.rows)) return [];
@@ -14,6 +14,7 @@ export function compositionProblems(rows, { duration = Infinity, illustrations }
   const errors = [];
   if (!Array.isArray(rows) || !rows.length || rows.length > 5) return ["compose: rows — от 1 до 5 рядов"];
   let count = 0;
+  const ids = new Set();
   for (const [i,row] of rows.entries()) {
     if (!Array.isArray(row) || !row.length || row.length > 3) {
       errors.push("rows[" + i + "]: от 1 до 3 элементов");
@@ -25,6 +26,13 @@ export function compositionProblems(rows, { duration = Infinity, illustrations }
       if (!item || typeof item !== "object" || Array.isArray(item)) { bad("нужен объект с text"); continue; }
       for (const key of Object.keys(item)) if (!fields.has(key)) bad("неизвестное поле " + key);
       const { text, label, kind = "text", picture, scale, value, mark, at = 0, markAt = at } = item;
+      if (item.id !== undefined) {
+        if (typeof item.id !== "string" || !item.id.trim() || item.id.length > 64 || ids.has(item.id))
+          bad("id: уникальная строка до 64 символов");
+        else ids.add(item.id);
+      }
+      if (item.focusAt !== undefined && (!Number.isFinite(item.focusAt) || item.focusAt < at || item.focusAt >= duration))
+        bad("focusAt вне времени показа");
       if (typeof text !== "string" || !text.trim() || text.length > 80) bad("text: до 80 символов");
       if (label !== undefined && (typeof label !== "string" || !label.trim() || label.length > 24)) bad("label: до 24 символов");
       if (!kinds.includes(kind)) bad("kind: " + kinds.join(", "));

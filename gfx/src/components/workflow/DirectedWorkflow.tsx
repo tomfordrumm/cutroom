@@ -1,7 +1,15 @@
 import React from "react"
 import { useCurrentFrame, useVideoConfig } from "remotion"
 import type { OverlayProps } from "../../types"
-import { joinState, ramp, sameSelection, type WorkflowAction as Action, type Trail } from "../workflowMotion"
+import { SceneTransition } from "./SceneTransition"
+import {
+  joinState,
+  ramp,
+  sharedItems,
+  sameSelection,
+  type WorkflowAction as Action,
+  type Trail,
+} from "../workflowMotion"
 import { WorkflowStage, type Direction } from "./Stage"
 import { DocumentFile, InstructionSheet, ToolConnections } from "./Objects"
 import { SceneRows } from "./SceneRows"
@@ -39,6 +47,8 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
   const frame = useCurrentFrame()
   const end = Math.max(1, durationInFrames - 1)
   const previous = current.trail?.previous
+  const matches = sharedItems(previous, current)
+  const move = ramp(frame, 0, Math.min(0.5 * fps, end * 0.45))
   const prior =
     previous?.workflowStyle === style && previous.step !== "compose" && current.step !== "compose"
       ? previous
@@ -50,7 +60,7 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
   const portrait = !!data.portrait
   const closed = portrait ? ramp(progress, 0.67, 0.74) : 1
   const dir = { style, progress }
-  return (
+  const stage = (
     <WorkflowStage
       openSurface={data.step === "compose"}
       {...dir}
@@ -72,5 +82,25 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
         <WorkflowContent {...dir} seconds={frame / fps} data={data} context={context} />
       </div>
     </WorkflowStage>
+  )
+  if (!matches.size || !previous) return stage
+  const source =
+    move < 1 ? (
+      <WorkflowStage
+        style={style}
+        openSurface
+        theme={theme}
+        title={previous.title}
+        portrait={false}
+        closed={1}
+        progress={1}
+      >
+        <SceneRows style={style} rows={previous.rows!} seconds={Infinity} />
+      </WorkflowStage>
+    ) : null
+  return (
+    <SceneTransition source={source} matches={matches} progress={move}>
+      {stage}
+    </SceneTransition>
   )
 }

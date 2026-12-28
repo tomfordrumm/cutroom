@@ -23,6 +23,7 @@ import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js"
 import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderAudio } from "@openroughcut/core/render-audio.js";
 import { run } from "@openroughcut/core/process.js";
+import { writeVisualContext } from "./visual-context.js";
 import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
 import { materializeVisual, correction } from "./visual-plan.js";
 import { currentReview } from "./review-key.js";
@@ -338,7 +339,7 @@ export class LimitPause extends Error {
 const RESUME_PROMPT = "Лимит подписки обновился. Продолжи работу с того места, где остановился: задача та же (request.json), файлы в папке — твои, переделывать готовое не нужно.";
 
 // The files an agent writes as its answer; see the folder layout at the top.
-const ANSWER_FILES = ["decisions.json", "overrides.json", "graphics.json", "scenes.json", "reply.md"];
+const ANSWER_FILES = ["decisions.json", "overrides.json", "graphics.json", "scenes.json", "reply.md", "visual.json"];
 
 /** Whether the agent wrote any answer file at or after `since` (ms). */
 async function answerWrittenSince(dir, since) {
@@ -351,7 +352,7 @@ async function answerWrittenSince(dir, since) {
 }
 
 function scopedPrompt(scope) {
-  return scope ? "Выполни visual-правку из request.json по уже загруженным инструкциям. Основной результат — visual.json и reply.md. Техническую проверку после твоего ответа выполнит worker." : null;
+  return scope ? "Прочитай visual-context.md один раз. В нём всё для визуальной правки. Сразу запиши visual.json с полем reply, проверка и reply.md за worker. Не ищи дополнительные файлы без необходимости." : null;
 }
 
 async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
@@ -571,6 +572,7 @@ export async function runEditJob(job, { signal }) {
     if (scope) packInfo = pack ? { id: pack.id, name: pack.name, version: pack.version } : null;
     const materials = await materialsFor(video.id);
     await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts: context.wordCuts, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
+    if (scope) await writeVisualContext(dir, scope.timeline);
   }
 
   let answer;

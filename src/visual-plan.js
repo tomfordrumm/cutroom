@@ -118,6 +118,10 @@ export async function materializeVisual(scope,dir) {
   let result;
   if (plan) {
     result = compileVisual(scope,plan);
+    if (plan.reply !== undefined) {
+      if (!filled(plan.reply)) fail("reply должен быть текстом");
+      await writeFile(path.join(dir,"reply.md"),plan.reply.trim()+"\n");
+    }
     const old = await read(scope.from,"critique.md") ?? "";
     const lines = old.split("\n").filter(line => {
       const id = line.match(/^\s*(?:[-*•]|\d+[.)])\s+\[([^\]]+)\]/)?.[1];
