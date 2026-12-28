@@ -101,3 +101,21 @@ test("three real rendered frames per scene, single bounded JPEG review",{
   assert.equal(r.decisions.length,3);
   assert.equal(r.status,"reviewed");
 });
+
+test("fenced decisions from the first edit must match each JPEG row exactly",()=>{
+  const batch=[{id:"s1"},{id:"s3"}];
+  const rows=[{index:0,id:"s1",verdict:"pass"},{index:1,id:"s3",verdict:"missing"}];
+  const fenced=data=>"```json\n"+JSON.stringify(data)+"\n```";
+  assert.deepEqual(parseVerdicts(fenced(rows),batch).map(d=>d.code),["pass","missing"]);
+  assert.equal(parseVerdicts(fenced([...rows].reverse()),batch),null);
+  for(const unsafe of [{id:"s1"},{index:7},{verdict:"change"},{command:"extra"}])
+    assert.equal(parseVerdicts(fenced([rows[0],{...rows[1],...unsafe}]),batch),null);
+  assert.equal(parseVerdicts("note "+fenced(rows),batch),null);
+});
+
+test("prioritize corroborated warnings and discard textured backgrounds",()=>{
+  const report={scenes:["photo","chat","dense"].map(id=>({id,start:0,end:2})),overlays:[]};
+  const data=[.13,.03,.02].map(edges=>({samples:[{edges,spread:30,fineLines:6}],changes:[.2]}));
+  const result=candidates(report,[{id:"dense",text:["1234567890".repeat(5)]}],data);
+  assert.deepEqual(result.map(c=>c.id),["dense","chat"]);
+});
