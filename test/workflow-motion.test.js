@@ -143,3 +143,11 @@ test("ordered reveals center only visible items and settle on the shared grid",(
   assert.equal(revealOffset([{kind:"bar"},row[1]],0),0)
   assert.equal(revealOffset([row[0],row[0]],0),0)
 })
+
+test("plain text can shrink from a hero into a list without matching unrelated cards",()=>{
+  const row=kind=>({step:"compose",workflowStyle:"editorial",rows:[[{text:"Пример",kind,id:"term"}]]})
+  assert.equal(sharedItems(row("hero"),row(undefined)).get("term"),"cell")
+  assert.equal(sharedItems(row("text"),row("hero")).get("term"),"cell")
+  assert.equal(sharedItems(row("hero"),row("answer")).size,0)
+  assert.equal(sharedItems(row("note"),row("text")).size,0)
+})

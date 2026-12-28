@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pictureOptions } from "./illustration-choice.js";
 
 // Leave unfamiliar sections and user-specific guidance intact. Only omit
 // sections for tracks that the scoped editor cannot change.
@@ -28,12 +29,12 @@ export function visualPacket(request, timeline, {taste, pack, pictures, contract
   const task = {video:request.video,comments:request.comments,pack:request.pack?.name,
     ...previous,scenes:shots,assets:request.assets};
   const source = JSON.stringify(task);
-  const ids = pictures.map(i=>i.id).join(" ");
+  const options = pictureOptions(shots,pictures);
   return [
     contract.trim(),
     "## Задание и слои\nstart/end — исходник. program — готовый монтаж. speech — секунды от начала сцены.\n"+
       (source.length<=18000 ? source : "Большая правка. Прочитай request.json, время слов при необходимости в timeline.json."),
-    "## Доступные ID для pack:ID\n"+section(ids || "Нет иллюстраций",3500,"illustrations.md"),
+    "## Кандидаты по сценам\n"+section(options,2000,"illustrations.md"),
     "## Визуальные правила пакета\n"+section(visualSections(pack),5500,"pack/instructions/README.md"),
     "## Вкус автора\n"+section(visualSections(taste),5500,"taste.md"),
   ].join("\n\n")+"\n";

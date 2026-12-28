@@ -4,6 +4,7 @@
 //   graphics.json        theme, captions, overlays, audio — written by the agent
 //   custom/<Name>.tsx    optional components written by the agent
 //   graphics.placed.json overlays on program time (for the UI timeline)
+import { reviewPictureChoices } from "./illustration-choice.js";
 import { workflowProblems, workflowStyleError } from "./workflow.js";
 import { selectScenes } from "./scene-review.js";
 import { inspectPresenter, markPresenters, presenterFrames } from "./presenter.js";
@@ -528,6 +529,7 @@ export async function prepareGraphics(dir, duration) {
   const timeline = await readJson(path.join(dir, "timeline.json"));
   const fps = timelineFps(timeline);
   const { overlays, audio, warnings: placing } = placeGraphics(graphics, timeline, fps);
+  const pictureIssues = reviewPictureChoices(overlays, fps);
   const { joins, warnings: joining } = placeCuts(graphics.cuts, timeline.segments);
   // A full-frame graphic over any part of a transition hides it: scenes often start or end right at a join.
   const hidden = joins.flatMap((join) => {
@@ -539,7 +541,7 @@ export async function prepareGraphics(dir, duration) {
   });
   const faces = facesOnProgram(await readJson(path.join(dir, "faces.json")).catch(() => null), timeline.segments);
   const framing = punchFraming(joins, timeline.segments, faces);
-  const warnings = [...placing, ...joining, ...cutWarnings(joins, pack?.cuts ?? null), ...hidden, ...punchWarnings(joins, framing)];
+  const warnings = [...placing, ...pictureIssues.map(x => x.id + ": " + x.message), ...joining, ...cutWarnings(joins, pack?.cuts ?? null), ...hidden, ...punchWarnings(joins, framing)];
   planPushes(overlays, timeline.segments, fps, warnings);
   let unavailable;
   const samples = await readEyes(dir, timeline, fps).catch((error) => {
@@ -563,7 +565,7 @@ export async function prepareGraphics(dir, duration) {
     cuts: joins.map(({ at, kind, role, seconds, programAt }) => ({ at, kind, role, seconds, start: programAt })),
     framing, camera,
   });
-  return { graphics, timeline, fps, overlays, audio, joins, framing, camera, warnings, faces, pack, mediaFiles, sound: levels };
+  return { graphics, timeline, fps, overlays, audio, joins, framing, camera, warnings, pictureIssues, faces, pack, mediaFiles, sound: levels };
 }
 
 /**
@@ -832,6 +834,8 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
     (!sceneId || expand || scenes.some(s => s.from < o.to && o.from < s.to)));
   const report = { checkedAt: new Date().toISOString(), size, camera: prepared.camera, faces: prepared.faces.length > 0, overlays: [], sheets: [] };
 
+  report.pictureIssues = prepared.pictureIssues.filter(issue => checked.some(o => o.id === issue.id));
+
   // Every still of the review is known up front and drawn in one render.
   const shots = [];
   const shoot = (frame, output, isolate = null) => shots.push({ frame, output, isolate }) - 1;
@@ -939,7 +943,7 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
       "-vf", `scale=${portrait ? -2 : 560}:${portrait ? 560 : -2},tile=3x${rows}:padding=10:margin=10:color=white`, "-q:v", "3", path.join(dir, base, "scenes-sheet-%d.jpg")]);
     report.sceneSheets = (await readdir(path.join(dir, base))).filter((name) => /^scenes-sheet-\d+\.jpg$/.test(name)).sort().map((name) => `${base}/${name}`);
   }
-  report.status = report.overlays.some((o) => o.status === "fail") ? "fail" : report.camera.warnings.length || report.overlays.some((o) => o.status === "warn") ? "warn" : "pass";
+  report.status = report.overlays.some((o) => o.status === "fail") ? "fail" : report.pictureIssues.length || report.camera.warnings.length || report.overlays.some((o) => o.status === "warn") ? "warn" : "pass";
   if (sceneId) {
     report.scope = sceneId;
     for (const o of report.overlays) if (o.presenter?.sheets) {

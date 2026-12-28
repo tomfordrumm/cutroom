@@ -5,6 +5,8 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { buildCut, ensureCutPieces, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
+import { pictureOptions } from "./illustration-choice.js";
+import { versionPack } from "./packs.js";
 import { inspectScene } from "./scene-review.js";
 import { stageUsage } from "./stage-usage.js";
 import { describeJoins } from "./timeline.js";
@@ -31,6 +33,7 @@ const HELP = `Инструменты монтажёра Cutroom. Запуска�
                               frames/scenes-sheet-1.jpg (начало, середина, конец);
                               код 2 при ошибках
   cutroom gfx moves           лист библиотеки движений → frames/moves-sheet.jpg
+  cutroom gfx illustrations --search <слова>  подобрать иллюстрации по смыслу без рендера
   cutroom gfx illustrations   листы иллюстраций пакета с id → frames/illustrations-*.jpg
 
 Клипы на других движках (полноэкранная сцена отдельным видео, guide/clips.md):
@@ -97,6 +100,13 @@ async function main([command, sub, ...rest]) {
     return;
   }
   if (!(await exists(path.join(dir, "context.json")))) throw new Error("Здесь нет context.json: запускайте в папке версии.");
+  if (command === "gfx" && sub === "illustrations" && rest[0] === "--search") {
+    const speech = rest.slice(1).join(" ").trim();
+    if (!speech) throw new Error("Укажи слова для поиска после --search.");
+    const pack = await versionPack(dir);
+    console.log(pictureOptions([{ id:"", edit:true, speech }],pack?.illustrations ?? [],false));
+    return;
+  }
   if ((command === "gfx" && ["check", "still", "review"].includes(sub)) ||
       (command === "clip" && ["render", "still"].includes(sub))) await ensureDirection(dir);
   const version = await loadVersion(dir);

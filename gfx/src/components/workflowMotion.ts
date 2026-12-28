@@ -115,13 +115,17 @@ export function sharedItems(previous:Action | undefined, current:Action) {
   const matches = new Map<string,"picture" | "cell">()
   if (previous?.step !== "compose" || current.step !== "compose" ||
       previous.workflowStyle !== current.workflowStyle) return matches
+  const typography = (i:SceneItem) => !i.label && (!i.kind || i.kind === "text" || i.kind === "hero")
   const byId = new Map(previous.rows?.flat().map(i=>[i.id,i] as const))
   for (const item of current.rows?.flat() ?? []) {
     if (!item.id || item.at) continue
     const old = byId.get(item.id)
     if (!old || old.picture !== item.picture) continue
     if (item.picture) matches.set(item.id,"picture")
-    else if (item.text === old.text && item.label === old.label && item.kind === old.kind)
+    // A word can lead the first scene and become a peer in the next.
+    // Keep containers (notes, answers, bars) distinct from plain type.
+    else if (item.text === old.text && item.label === old.label &&
+      (item.kind === old.kind || (typography(item) && typography(old))))
       matches.set(item.id,"cell")
   }
   return matches
