@@ -22,7 +22,8 @@ export type WorkflowAction = {
   names?: string[]
   exclude?: number
   step: "brief" | "connect" | "filter" | "save" | "document" | "open" | "reply" | "send" | "compose"
-  title: string
+  title?: string
+  lead?: number
   items?: string[]
   body?: string
   text?: string
@@ -161,4 +162,26 @@ export function travel(from:Box, to:Box, progress:number, localWidth:number, loc
 // Keep a number and its unit on the same line without changing the value.
 export function keepUnits(text:string) {
   return text.replace(/(\d) (?=₽|кг|г(?:\s|$)|%)/g, (_,digit) => digit + "\u00a0")
+}
+
+// A lead is a whole row. Paired values always share priority. Plans without
+// this field retain their original sizes, alignment and reveal positions.
+export function rowPriority(lead:number | undefined, index:number) {
+  if (lead === undefined) return "default"
+  if (lead === 0) return "peer"
+  return lead === index + 1 ? "primary" : "support"
+}
+
+// Center the visible group until its neighbours arrive. Reserve the full
+// row vertically, and ease into the final grid just before each reveal.
+// Only run on ordered reveals, never shift an existing bar's zero axis.
+export function revealOffset(row:SceneItem[], seconds:number) {
+  if (row.length < 2 || row.some((item,i) => item.kind === "bar" ||
+      (i > 0 && (item.at ?? 0) < (row[i-1].at ?? 0)))) return 0
+  let offset = 0
+  for (const item of row.slice(1)) {
+    const at = item.at ?? 0
+    if (at > 0) offset += 0.5 * (1-ramp(seconds,Math.max(0,at-0.34),at+0.12))
+  }
+  return offset
 }

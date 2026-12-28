@@ -97,3 +97,18 @@ test("compose validates illustration references, numeric data, layout, and local
   const rows=[[picture],[{text:"None",kind:"bar",value:0}],[{text:"Two",kind:"note",at:1,mark:"ring",markAt:2}]];
   assert.deepEqual(parse(rows,[{id:"sample"}]).props.rows,rows);
 });
+
+test("only compose can omit a title and select a lead row, which never leaks into copy",()=>{
+  const {title,...plain}=composition;
+  assert.ok(title);
+  for (const lead of [undefined,0,1,plain.rows.length]) {
+    const layer=validate({...plain,lead});
+    assert.equal(layer.props.lead,lead);
+    assert.deepEqual(overlayText(layer).sort(), ["План","10 дней","Факт","8 дней","−2 дня"].sort());
+  }
+  for (const lead of [-1,plain.rows.length+1,0.5,null,"1",false])
+    assert.throws(()=>validate({...plain,lead}), /lead/);
+  assert.throws(()=>validate({...plain,title:" "}), /title/);
+  assert.throws(()=>validate({...examples[0],title:undefined}), /title/);
+  assert.throws(()=>validate({...examples[0],lead:0}), /lead/);
+});

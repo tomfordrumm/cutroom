@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef, type ReactNode } from "react"
 import { continueRender, delayRender } from "remotion"
-import { travel } from "../workflowMotion"
+import { travel, ramp } from "../workflowMotion"
 
 // Reconstruct the outgoing layout in the same viewport. A Remotion tab can
 // visit frames in any order, so no geometry is read from the previous frame.
@@ -41,7 +41,8 @@ export function SceneTransition({
           const sameText = priorCopy && copy && priorCopy.textContent === copy.textContent &&
             (kind === "cell" || priorCopy.dataset.sceneCopy === copy.dataset.sceneCopy)
           if (!sameText && copy) {
-            copy.style.opacity = String(progress)
+            // Wait for the incoming picture to clear the new caption.
+            copy.style.opacity = String(target.hasAttribute("data-moving-cell") ? ramp(progress, 0.72, 1) : progress)
             changed.push(copy)
           }
           const selectors = kind === "picture" ? ["[data-scene-picture]"] : []

@@ -23,7 +23,7 @@ export function WorkflowContent({
 }: Direction & { data: Action; context?: Trail; seconds?: number }) {
   switch (data.step) {
     case "compose":
-      return <SceneRows style={direction.style} rows={data.rows!} seconds={seconds} />
+      return <SceneRows style={direction.style} rows={data.rows!} lead={data.lead} seconds={seconds} />
     case "brief":
       return <InstructionSheet {...direction} items={data.items!} exclude={data.exclude} />
     case "connect":
@@ -68,6 +68,7 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
       closed={closed}
       theme={theme}
       title={data.title}
+      secondaryTitle={data.lead !== undefined}
     >
       <div
         style={{
@@ -91,11 +92,12 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
         openSurface
         theme={theme}
         title={previous.title}
+        secondaryTitle={previous.lead !== undefined}
         portrait={false}
         closed={1}
         progress={1}
       >
-        <SceneRows style={style} rows={previous.rows!} seconds={Infinity} />
+        <SceneRows style={style} rows={previous.rows!} lead={previous.lead} seconds={Infinity} />
       </WorkflowStage>
     ) : null
   return (

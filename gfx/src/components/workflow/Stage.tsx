@@ -31,7 +31,13 @@ function Fitted({ children, height }: { children: ReactNode; height: number }) {
     let cancelled = false
     document.fonts.ready.then(() => {
       if (cancelled) return
+      // Measure the resting layout so a focus pulse or a staggered reveal
+      // cannot shrink the entire stage through transformed scroll bounds.
+      const moving = Array.from(el.querySelectorAll<HTMLElement>("[data-moving-cell]"))
+      const transforms = moving.map(cell => cell.style.transform)
+      moving.forEach(cell => { cell.style.transform = "none" })
       const k = Math.min(1, height / Math.max(1, el.offsetHeight), el.offsetWidth / Math.max(1, el.scrollWidth))
+      moving.forEach((cell, i) => { cell.style.transform = transforms[i] })
       el.style.transform = "scale(" + k + ")"
       continueRender(handle)
       cancelled = true
@@ -169,7 +175,8 @@ function Folder({ children }: { children: ReactNode }) {
 
 type StageProps = Direction & {
   openSurface?: boolean
-  title: string
+  title?: string
+  secondaryTitle?: boolean
   theme: Theme
   portrait: boolean
   closed: number
@@ -178,7 +185,8 @@ type StageProps = Direction & {
 export function WorkflowStage({
   openSurface = false,
   style,
-  title,
+  title = "",
+  secondaryTitle = false,
   theme,
   portrait,
   closed,
@@ -214,6 +222,7 @@ export function WorkflowStage({
         ...(real
           ? { fontSize: title.length > 26 ? 38 : 46, padding: "14px 8px 26px", borderBottom: "2px solid #dfe5ec" }
           : {}),
+        ...(secondaryTitle ? { fontSize: 41, fontWeight: 590, marginBottom: 46 } : {}),
       }}
     >
       {number && (
@@ -226,7 +235,7 @@ export function WorkflowStage({
   )
   const content = (
     <>
-      {heading}
+      {title && heading}
       {children}
     </>
   )

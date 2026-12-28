@@ -83,7 +83,7 @@ function ClassicWorkflow({props,width,height,theme:t,u}:OverlayProps) {
   const {leaving,exit,enter} = joinState(current,previous,frame/fps,end/fps)
   const {tools,file,source,instruction} = (leaving ? prior : current.trail) ?? {}
   const data = leaving && previous ? previous : current
-  const {step,title,items=[],body,text,button,sources,highlights} = data
+  const {step,title = "",items=[],body,text,button,sources,highlights} = data
   const p = leaving ? 1 : frame/end
   const visible = leaving ? 1-exit : enter
   const safe = safeArea(width,height)

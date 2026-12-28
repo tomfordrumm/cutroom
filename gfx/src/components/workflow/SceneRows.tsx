@@ -1,6 +1,6 @@
 import React, { type ReactNode, type CSSProperties } from "react"
 import { useCurrentFrame, useVideoConfig } from "remotion"
-import { ramp, sceneFocus, keepUnits, type SceneItem, type WorkflowStyle } from "../workflowMotion"
+import { ramp, sceneFocus, keepUnits, rowPriority, revealOffset, type SceneItem, type WorkflowStyle } from "../workflowMotion"
 import { blue, ice, serif, center, shadow } from "./Stage"
 import { ScenePicture } from "./ScenePicture"
 
@@ -68,6 +68,8 @@ type ElementProps = Design & {
   pictureSize?: number
   maximum?: number
   focus?: number
+  offset?: number
+  priority?: ReturnType<typeof rowPriority>
   dim?: number
 }
 export function SceneElement({
@@ -78,6 +80,8 @@ export function SceneElement({
   pictureSize = 232,
   maximum = 1,
   focus = 0,
+  priority = "default",
+  offset = 0,
   dim = 0,
 }: ElementProps) {
   const { kind = "text", text, label, picture, scale = 1, mark, at = 0, markAt = at } = item
@@ -91,7 +95,7 @@ export function SceneElement({
     note = kind === "note"
   const hero = kind === "hero",
     short = text.length <= 12
-  const textSize = chat
+  const baseSize = chat
     ? columns > 1
       ? 39
       : text.length > 45
@@ -112,6 +116,15 @@ export function SceneElement({
               ? 39
               : 45
           : item.id ? (short ? 43 : 39) : 36
+  const primary = priority === "primary", support = priority === "support"
+  // Keep numerical comparisons legible. In particular don't turn a full
+  // width answer into fine print when the question receives emphasis.
+  const textSize = priority === "default" ? baseSize
+    : chat ? columns > 1 ? 41 : text.length > 38 ? (primary ? 49 : 45) : (primary ? 58 : 50)
+    : hero && support ? Math.min(baseSize, 88)
+    : hero && columns === 2 ? Math.min(87, Math.max(50, Math.floor(550 / Math.max(1, text.length))))
+    : columns === 3 ? (short ? 47 : 40)
+    : Math.round(baseSize * (primary ? 1.13 : support ? 0.88 : 1))
   const bg = dark ? (ask ? "#224969" : "#104653") : ask ? "#dcecff" : note ? "#ffedab" : "#fffefa"
   const face: CSSProperties = {
     position: "relative",
@@ -132,6 +145,7 @@ export function SceneElement({
   return (
     <div
       data-scene-id={item.id}
+      data-moving-cell={priority !== "default" ? "" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -140,6 +154,7 @@ export function SceneElement({
         opacity: enter * (1 - 0.35 * dim),
         zIndex: focus > 0 ? 2 : undefined,
         transform:
+          (offset && enter ? "translateX(calc((100% + 23px) * " + offset + ")) " : "") +
           "translateY(" + (1 - enter) * 36 + "px) scale(" + (1 + focus * (columns > 1 ? 0.095 : 0.063)) + ")",
         textAlign: chat ? "left" : "center",
       }}
@@ -182,8 +197,9 @@ export function SceneElement({
           <div
             style={{
               fontSize: textSize,
-              fontWeight: hero ? 780 : 630,
+              fontWeight: hero || primary ? 780 : support ? 570 : 630,
               lineHeight: 1.13,
+              whiteSpace: priority !== "default" && hero && short && /^\d/.test(text) ? "nowrap" : undefined,
               textWrap: "balance",
               fontVariantNumeric: "tabular-nums",
               ...(editorial && !chat ? serif : {}),
@@ -191,7 +207,7 @@ export function SceneElement({
             }}
           >
             <InkMark mark={mark} style={style} progress={draw}>
-              {item.id ? keepUnits(text) : text}
+              {item.id || priority !== "default" ? keepUnits(text) : text}
             </InkMark>
           </div>
           {kind === "bar" && (
@@ -215,8 +231,10 @@ export function SceneElement({
 }
 
 // The complete grid participates in layout from frame zero. Seeking and
-// revealing an item cannot move its neighbours or change the shared axis.
-export function SceneRows({ style, rows, seconds }: Design & { rows: SceneItem[][]; seconds?: number }) {
+// revealing an item never changes the row height or a shared bar axis.
+export function SceneRows({ style, rows, seconds, lead }: Design & {
+  rows: SceneItem[][]; seconds?: number; lead?: number
+}) {
   const frame = useCurrentFrame(),
     { fps, durationInFrames } = useVideoConfig()
   const t = seconds ?? frame / fps
@@ -230,14 +248,19 @@ export function SceneRows({ style, rows, seconds }: Design & { rows: SceneItem[]
         flexDirection: "column",
         gap: rows.length > 3 ? 36 : 55,
         minHeight: 920,
-        justifyContent: rows[0].some((i) => i.picture) && rows.length > 1 ? "flex-start" : "center",
+        justifyContent: lead === undefined && rows[0].some((i) => i.picture) && rows.length > 1 ? "flex-start" : "center",
       }}
     >
       {rows.map((row, i) => {
+        const priority = rowPriority(lead, i)
+        const offset = lead === undefined ? 0 : revealOffset(row, t)
         const size = Math.min(
           row.length === 3 ? 210 : row.length === 2 ? 313 : 420,
           pictured > 2 ? 191 : pictured === 2 ? 235 : 410,
         )
+        const pictureSize = priority === "default" ? size
+          : priority === "peer" && pictured > 1 ? Math.min(size, 210)
+          : Math.min(Math.round(size * (priority === "support" ? 0.8 : 1.12)), row.length === 3 ? 230 : 450)
         return (
           <div
             key={i}
@@ -257,7 +280,9 @@ export function SceneRows({ style, rows, seconds }: Design & { rows: SceneItem[]
                 seconds={t}
                 focus={focus?.item === item ? focus.amount : 0}
                 dim={focus && focus.item !== item ? focus.amount : 0}
-                pictureSize={size}
+                priority={priority}
+                offset={offset}
+                pictureSize={pictureSize}
                 maximum={maximum}
               />
             ))}

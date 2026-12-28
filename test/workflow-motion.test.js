@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { sharedItems, sceneFocus, travel, keepUnits, workflowTrails, joinState, disclosure, sameSelection } from "../gfx/src/components/workflowMotion.ts"
+import { rowPriority, revealOffset, sharedItems, sceneFocus, travel, keepUnits, workflowTrails, joinState, disclosure, sameSelection } from "../gfx/src/components/workflowMotion.ts"
 
 const steps = ["brief","connect","filter","save","document","open","reply","send"]
 const fixture = () => steps.map((step,i)=>({
@@ -123,4 +123,23 @@ test("unit spacing preserves every digit of weights, prices and percentages",()=
   const spaced=keepUnits(text)
   assert.equal(spaced.replaceAll("\u00a0"," "),text)
   assert.equal(spaced.split("\u00a0").length,6)
+})
+
+test("row emphasis is one based, keeps peers equal and preserves legacy layouts",()=>{
+  const priorities = lead => [0,1,2].map(index=>rowPriority(lead,index))
+  assert.deepEqual(priorities(undefined),["default","default","default"])
+  assert.deepEqual(priorities(0),["peer","peer","peer"])
+  assert.deepEqual(priorities(2),["support","primary","support"])
+})
+
+test("ordered reveals center only visible items and settle on the shared grid",()=>{
+  const row = [{text:"A"},{text:"B",at:1},{text:"C",at:2}]
+  assert.equal(revealOffset(row,0),1)
+  assert.equal(revealOffset(row,1.3),0.5)
+  assert.equal(revealOffset(row,Infinity),0)
+  assert.ok(revealOffset(row,0.9)>0.5 && revealOffset(row,0.9)<1)
+  assert.equal(revealOffset(row,0),1)
+  assert.equal(revealOffset(row.toReversed(),0),0)
+  assert.equal(revealOffset([{kind:"bar"},row[1]],0),0)
+  assert.equal(revealOffset([row[0],row[0]],0),0)
 })

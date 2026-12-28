@@ -17,7 +17,11 @@ export function workflowProblems(props, options) {
     if (typeof value !== "string" || !value.trim() || value.length > max)
       errors.push(key + ": нужен текст до " + max + " символов");
   };
-  required("title", title, 44);
+  if (step !== "compose" || title !== undefined) required("title", title, 44);
+  const { lead, rows } = props;
+  if (lead !== undefined && (step !== "compose" || !Array.isArray(rows) ||
+      !Number.isInteger(lead) || lead < 0 || lead > rows.length))
+    errors.push("lead: номер ряда compose с 1 или 0 для равноправного сравнения");
   const { sources, highlights, portrait, workflowStyle, names, exclude } = props;
   const styleError = workflowStyleError(workflowStyle);
   if (styleError) errors.push(styleError);
