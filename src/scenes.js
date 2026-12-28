@@ -357,7 +357,7 @@ export async function critiqueProblems(dir, sceneCount, scenes = []) {
   if (!sceneCount) return [];
   const text = await readFile(path.join(dir, "critique.md"), "utf8").catch(() => "");
   const bullets = text.split("\n").filter((line) => /^\s*(?:[-*•]|\d+[.)])\s+\S/.test(line));
-  if (!text.trim()) return ["Нет critique.md. После cutroom gfx review посмотри листы кадров как придирчивый зритель, который видит ролик впервые на телефоне, проверь задачи сцен, исправь подтверждённые проблемы и запиши наблюдения в critique.md (см. «Строгий критик» в AGENTS.md)."];
+  if (!text.trim()) return ["Нет critique.md. Сверь замысел и реализацию по файлам, проверь задачи сцен, исправь подтверждённые проблемы и запиши наблюдения в critique.md (см. «Строгий критик» в AGENTS.md)."];
   if (!bullets.length) return ["critique.md: запиши слабые места списком, по пункту на каждое: что не так, в какой сцене и что исправил."];
   const reviewed = new Set(bullets.map((line) => line.match(/\[([^\]]+)\]\s+\S/)?.[1]));
   const missed = scenes.filter((s) => s.purpose && !reviewed.has(s.id));

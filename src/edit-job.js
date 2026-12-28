@@ -26,6 +26,7 @@ import { run } from "@openroughcut/core/process.js";
 import { writeVisualContext } from "./visual-context.js";
 import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
 import { materializeVisual, correction } from "./visual-plan.js";
+import { autoReview, screenReview } from "./full-review.js";
 import { currentReview } from "./review-key.js";
 import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
@@ -579,6 +580,7 @@ export async function runEditJob(job, { signal }) {
   let agentRun = null;
   let passedReview = null;
   const visualChecks = [];
+  const fullChecks = [];
   if (agent === "none") {
     if (scope) throw new Error("Для /visual нужен монтажёр.");
     step("agent", "Агент не подключён: беру решения детектора");
@@ -593,7 +595,7 @@ export async function runEditJob(job, { signal }) {
     const logPath = path.join(dir, "agent.log");
     // Both agents load AGENTS.md (CLAUDE.md) into their context themselves: asking
     // to read it made them cat 43 KB again, carried through every later call.
-    const basePrompt = scopedPrompt(scope) ?? "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Инструменты: команда cutroom (cutroom --help).";
+    const basePrompt = scopedPrompt(scope) ?? "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Выполни cutroom gfx check. Полный обзор кадров и проверку стыков выполняет worker после ответа. Не запускай сам review, не перечитывай листы. Заверши critique.md и reply.md.";
     // A resumed session knows the task; a run that never got one starts it as usual.
     let prompt = !resume ? basePrompt : resume.sessionId ? `${RESUME_PROMPT}\n\n${resume.prompt === basePrompt ? "" : resume.prompt}`.trim() : resume.prompt ?? basePrompt;
     const { model, effort } = normalizeAgentModels(getSetting("agentModels", {}))[agent];
@@ -605,9 +607,31 @@ export async function runEditJob(job, { signal }) {
     let decisionUsed = Boolean(resume?.decisionUsed);
     for (let attempt = resume?.attempt ?? 1; attempt <= 2; attempt++, session = null) {
       step("agent", session ? `${AGENT_LABELS[agent]} продолжает после лимита` : attempt === 1 ? `${AGENT_LABELS[agent]} изучает материал` : `${AGENT_LABELS[agent]} исправляет ответ`);
+      const decide = async (prompt,image) => {
+        decisionUsed = true;
+        step("review","Проверяю спорные элементы графики");
+        const startedAt = now();
+        let check;
+        try {
+          check = await runDecision(agent,{prompt,model,logPath,signal,image});
+        } catch (error) {
+          signal.throwIfAborted();
+          // A missing optional decision must never restart the editor.
+          agentRun.decision = {status:"unavailable",error:error.message.slice(0,160)};
+          return null;
+        }
+        recordRun({videoId:video.id,version:number,jobId:job.id,attempt,agent,model:check.model,
+          effort:"low",usage:check.usage,exitCode:check.exitCode,startedAt,source:"visual-review"});
+        const editorAttempts = agentRun.usage?.attempts;
+        agentRun.usage = addUsage(agentRun.usage,check.usage);
+        if (agentRun.usage && editorAttempts) agentRun.usage.attempts = editorAttempts;
+        agentRun.decision = {usage:check.usage,exitCode:check.exitCode};
+        signal.throwIfAborted();
+        return check.exitCode===0 && !check.limit ? check.decision : null;
+      };
       const runStarted = now();
       const run = (options) => runAgent(agent, {
-        cwd: dir, logPath, signal, model, effort, ...options,
+        cwd: dir, logPath, signal, model, effort, managedReview: !scope, ...options,
         onActivity: (activity) => step("agent", `${AGENT_LABELS[agent]}: ${activity}`),
       });
       let result = await run({ prompt, resume: session });
@@ -639,26 +663,7 @@ export async function runEditJob(job, { signal }) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
         if (scope) {
-          const review = decisionUsed ? undefined : async (prompt) => {
-            decisionUsed = true;
-            step("review","Проверяю спорные элементы графики");
-            const startedAt = now();
-            let check;
-            try {
-              check = await runDecision(agent,{prompt,model,logPath,signal});
-            } catch (error) {
-              signal.throwIfAborted();
-              // A missing optional decision must never restart the editor.
-              agentRun.decision = {status:"unavailable",error:error.message.slice(0,160)};
-              return null;
-            }
-            recordRun({videoId:video.id,version:number,jobId:job.id,attempt,agent,model:check.model,
-              effort:"low",usage:check.usage,exitCode:check.exitCode,startedAt,source:"visual-review"});
-            agentRun.usage = addUsage(agentRun.usage,check.usage);
-            agentRun.decision = {usage:check.usage,exitCode:check.exitCode};
-            signal.throwIfAborted();
-            return check.exitCode===0 && !check.limit ? check.decision : null;
-          };
+          const review = decisionUsed ? undefined : decide;
           visualChecks.push({attempt,...await materializeVisual(scope,dir,{review})});
         }
         await assertVisual(scope, dir);
@@ -671,7 +676,7 @@ export async function runEditJob(job, { signal }) {
         continue;
       }
       // Graphics: the core checks the layout itself; one more pass for the agent if it covers the face or captions.
-      const reviewFirst = (scope || attempt === 1) && await readGraphics(dir);
+      const reviewFirst = await readGraphics(dir);
       if (attempt === 1 && !reviewFirst) {
         const { problems } = await sceneCheck(dir, media.duration);
         if (problems.length) {
@@ -683,14 +688,46 @@ export async function runEditJob(job, { signal }) {
         step("review", "Проверяю раскладку графики");
         const draft = await buildCut(dir, { signal, onProgress: (message, percent) => step("render", message, percent) });
         checkTimeline(scope, draft.timeline);
-        const review = await currentReview(dir, previewResolution(media), null, () =>
-          reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }))
-          .catch((error) => ({ status: "error", error }));
-        if (scope && review.status === "error") throw review.error;
+        const check = () => currentReview(dir, previewResolution(media), null, () =>
+          reviewGraphics(dir, { duration: media.duration, size: previewResolution(media), onProgress: (message) => step("review", message) }));
+        const audit = {attempt};
+        let review;
+        try {
+          if (scope) review = await check();
+          else {
+            fullChecks.push(audit);
+            const result = await autoReview(dir, draft.timeline, check,
+              () => validateVersion(dir,packet,media.duration), signal);
+            audit.repairs = result.actions;
+            review = result.report;
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          if (scope || attempt === 2) throw error;
+          audit.error = error.message.slice(0,600);
+          prompt = "Исправь только ошибку рендера в этой версии. Не меняй склейку. Проверь gfx check и заверши ответ. " + audit.error;
+          continue;
+        }
         if (review.status !== "fail" && review.status !== "error") passedReview = review;
         const sceneProblems = (await sceneCheck(dir, media.duration)).problems;
         const slides = weakTransitions(review.transitions);
-        if (review.status === "fail" || sceneProblems.length || slides.length) {
+        const defects = [];
+        if (!scope) {
+          const map = await readScenes(dir).catch(()=>null);
+          audit.screen = await screenReview(dir,review,Array.isArray(map)?map:map?.scenes ?? [],
+            decisionUsed ? undefined : decide,signal).catch(error=>{
+              signal.throwIfAborted();
+              return {status:"unavailable",error:error.message.slice(0,180)};
+            });
+          for (const d of audit.screen.decisions ?? []) {
+            if (d.code!=="pass" && d.code!=="unsure") defects.push(d.id+": "+d.reason);
+          }
+          audit.defects = defects;
+          audit.layout = review.status;
+          audit.problems = [...sceneProblems,...slides];
+          await writeJson(path.join(dir,"full-review.json"),fullChecks);
+        }
+        if (review.status === "fail" || sceneProblems.length || slides.length || defects.length) {
           const layout = review.status === "fail" ? review.overlays.filter((o) => o.status === "fail")
             .map((o) => `${o.id}: ${[...new Set(o.samples.flatMap((sample) => sample.problems))].join("; ")}`).join("\n") : "";
           if (scope) {
@@ -699,13 +736,14 @@ export async function runEditJob(job, { signal }) {
             passedReview = null;
             continue;
           }
+          // One bounded handoff. A failed second pass remains visible to
+          // the author, without a third edit or another paid critic.
+          if (attempt === 2) break;
           prompt = [
-            basePrompt,
-            layout ? `Проверка раскладки (cutroom gfx review) нашла ошибки:\n${layout}` : null,
-            sceneProblems.length ? `Карта сцен и текст на экране (cutroom gfx check):\n${sceneProblems.join("\n")}` : null,
-            slides.length ? `Стыки полноэкранных сцен (cutroom gfx review):\n${slides.join("\n")}` : null,
-            "Исправь план или его реализацию. Для v3 проверь cutroom scenes check. Обнови critique.md по задачам сцен. Запусти cutroom gfx check и cutroom gfx review и посмотри лист кадров. Остальное не меняй. Допиши в reply.md, что исправил.",
-          ].filter(Boolean).join("\n\n");
+            "Точечная коррекция готовой версии. Прочитай только указанные сцены и нужные фрагменты файлов. Остальные сцены, речь, склейку, музыку и стиль сохрани.",
+            layout, ...sceneProblems, ...slides, ...defects,
+            "Исправь только подтверждённые дефекты. Сверь gfx check, обнови critique.md и reply.md. Не запускай review и не пересматривай все кадры. Worker проверит сам.",
+          ].filter(Boolean).join("\n").slice(0,4500);
           passedReview = null; // Another attempt can change layout even for a text-only failure.
           continue;
         }
@@ -814,6 +852,7 @@ export async function runEditJob(job, { signal }) {
   await writeJson(path.join(dir, "build.json"), {
     agent,
     agentRun,
+    fullChecks: fullChecks.length ? fullChecks : undefined,
     visualChecks: scope ? visualChecks : undefined,
     visualScenes: scope ? [...scope.targets] : undefined,
     stageUsage: agentRun ? await stageUsage(path.join(dir, "agent.log")).catch(() => null) : null,
@@ -846,9 +885,15 @@ export async function runEditJob(job, { signal }) {
     proposals.proposed.length ? `\nАгент предлагает в словарь: ${proposals.proposed.map((e) => `«${e.from}» → «${e.to}»`).join(", ")}. Ответьте ниже.` : "",
     remember.length ? `\nАгент предлагает запомнить в профиле вкуса: ${remember.length}. Ответьте ниже.` : "",
   ].join("");
+  const lastScreen = fullChecks.at(-1)?.screen;
+  const screenNote = !lastScreen ? "" : [
+    ...(lastScreen.decisions ?? []).filter(d=>d.code!=="pass").map(d=>d.id+" — "+d.reason),
+    ...(["unavailable","unresolved","deferred"].includes(lastScreen.status) ? ["часть кадров требует ручной проверки"] : []),
+    ...(lastScreen.flagged?.length > 3 ? ["за лимитом проверки: "+lastScreen.flagged.slice(3).map(f=>f.id).join(", ")] : []),
+  ].join(", ");
   const summary = `Версия ${name}: ${timeline.duration.toFixed(1)} с из ${media.duration.toFixed(1)} с, вырезано ${Math.max(0, media.duration - timeline.duration).toFixed(1)} с. Распознавание: ${prepared.asr.model}.${extras}${packInfo ? ` Пакет: ${packInfo.name}.` : ""}${warnings}${layoutNote}${transitionIssues.length ? "\n" + transitionIssues.join("\n") : ""}${sceneNote}${dictionaryNote}`;
   addMessage(video.id, "agent", answer.reply || "Готово.", number);
-  addMessage(video.id, "system", summary, number);
+  addMessage(video.id, "system", summary + (screenNote ? "\nПроверить при просмотре: "+screenNote : ""), number);
   updateVideo(video.id, { stage: "review", latest_version: number });
 }
 

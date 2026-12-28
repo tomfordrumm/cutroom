@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { buildCut, ensureCutPieces, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
 import { pictureOptions } from "./illustration-choice.js";
 import { versionPack } from "./packs.js";
+import { editorReviewLimit } from "./full-review.js";
 import { inspectScene } from "./scene-review.js";
 import { stageUsage } from "./stage-usage.js";
 import { describeJoins } from "./timeline.js";
@@ -88,6 +89,10 @@ async function needCutVideo(dir) {
 async function main([command, sub, ...rest]) {
   const dir = process.cwd();
   if (!command || command === "help" || command === "--help") return console.log(HELP);
+  if (process.env.CUTROOM_MANAGED_REVIEW==="1") {
+    const limit = await editorReviewLimit(dir,command,sub,rest);
+    if (limit) return console.log(limit);
+  }
   if (command === "usage") return console.log(JSON.stringify(await stageUsage(path.join(dir, "agent.log")), null, 2));
   if (command === "scenes" && sub === "check") {
     await needCut(dir);

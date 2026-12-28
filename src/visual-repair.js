@@ -23,7 +23,7 @@ function placed(scope,plan,graphics,fps) {
 }
 
 const round = seconds=>Number(seconds.toFixed(5));
-function fixTiming(layer,fps,changes) {
+export function fixTiming(layer,fps,changes) {
   if (layer.props.step !== "compose") return;
   const items = layer.props.rows.flat();
   const duration = (layer.to-layer.from)/fps;
