@@ -1,5 +1,7 @@
+import { compositionProblems } from "./composition.js";
+
 // Supported actions share a single, data-only overlay contract.
-export const steps = ["connect", "brief", "filter", "save", "document", "open", "reply", "send"];
+export const steps = ["connect", "brief", "filter", "save", "document", "open", "reply", "send", "compose"];
 
 export const workflowStyles = ["realistic", "editorial", "tech"];
 
@@ -7,7 +9,7 @@ export function workflowStyleError(style) {
   return style === undefined || workflowStyles.includes(style) ? null : "workflowStyle: " + workflowStyles.join(", ");
 }
 
-export function workflowProblems(props) {
+export function workflowProblems(props, options) {
   const { step, title, items, body, text, button } = props ?? {};
   const errors = [];
   if (!steps.includes(step)) return ["step: " + steps.join(", ")];
@@ -35,6 +37,13 @@ export function workflowProblems(props) {
   if (highlights != null && (!Array.isArray(highlights) || highlights.length > 2 ||
       highlights.some((s,i) => typeof s !== "string" || !s.trim() || !(i ? text : body)?.toLowerCase?.().includes(s.toLowerCase()))))
     errors.push("highlights: дословный фрагмент body и при наличии text");
+  if (step === "compose") {
+    if (!workflowStyle) errors.push("compose: нужен workflowStyle");
+    for (const k of ["items","body","text","button","highlights","sources"])
+      if (props[k] !== undefined) errors.push("compose: перенеси " + k + " в rows");
+    return errors.concat(compositionProblems(props.rows, options));
+  }
+  if (props.rows !== undefined) errors.push("rows только для compose");
   if (step === "brief") {
     if (!Array.isArray(items) || items.length < 2 || items.length > 3) errors.push("brief: 2–3 строки");
     else items.forEach(item => required("item", item, 54));

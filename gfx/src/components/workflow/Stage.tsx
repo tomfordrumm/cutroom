@@ -168,13 +168,22 @@ function Folder({ children }: { children: ReactNode }) {
 }
 
 type StageProps = Direction & {
+  openSurface?: boolean
   title: string
   theme: Theme
   portrait: boolean
   closed: number
   children: ReactNode
 }
-export function WorkflowStage({ style, title, theme, portrait, closed, children }: StageProps) {
+export function WorkflowStage({
+  openSurface = false,
+  style,
+  title,
+  theme,
+  portrait,
+  closed,
+  children,
+}: StageProps) {
   const { width, height, u, safe, captions } = useLayout()
   const top = safe.top + 12 * u
   const bottom = Math.min(height - safe.bottom, captions?.y ?? height) - 22 * u
@@ -194,7 +203,8 @@ export function WorkflowStage({ style, title, theme, portrait, closed, children 
         display: "flex",
         gap: 18,
         alignItems: "baseline",
-        marginBottom: 37,
+        marginBottom: openSurface ? 60 : 37,
+        ...(openSurface ? { justifyContent: "center", textAlign: "center" as const } : {}),
         fontFamily: theme.displayFont,
         fontSize: title.length > 28 ? 46 : 56,
         lineHeight: 1.09,
@@ -281,7 +291,7 @@ export function WorkflowStage({ style, title, theme, portrait, closed, children 
           position: "absolute",
           left: width / 2,
           top: top + (space + reserved) / 2,
-          width: editorial ? 804 : 856,
+          width: editorial && !openSurface ? 804 : 856,
           transform:
             "translate(-50%,-50%) scale(" +
             scale +
@@ -305,8 +315,8 @@ export function WorkflowStage({ style, title, theme, portrait, closed, children 
             </Bezel>
           </div>
         ) : (
-          <Fitted height={available - (editorial ? 140 : 12)}>
-            {editorial ? <Folder>{content}</Folder> : content}
+          <Fitted height={available - (editorial && !openSurface ? 140 : 50)}>
+            {editorial && !openSurface ? <Folder>{content}</Folder> : content}
           </Fitted>
         )}
       </div>

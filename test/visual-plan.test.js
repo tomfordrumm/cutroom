@@ -110,3 +110,14 @@ test("a visual revision keeps the global direction and styles only the targeted 
   assert.deepEqual(result.graphics.overlays[0],scope.graphics.overlays[0]);
   assert.throws(()=>run("unknown"),/workflowStyle/);
 });
+
+test("compose uses action-local time, inherits the direction and maps copy but no rendering metadata",()=>{
+  const item={kind:"hero",text:"10",label:"Days",picture:"box",mark:"underline",markAt:1};
+  const action={step:"compose",title:"Offer",rows:[[item]]};
+  const edit=(a)=>compileVisual(scope,{workflowStyle:"editorial",scenes:{demo:{...patch,actions:[a,patch.actions[1]]}}});
+  const result=edit(action);
+  assert.equal(result.graphics.overlays[1].props.workflowStyle,"editorial");
+  assert.deepEqual(result.map.scenes[1].text,["Offer","Days","10","Pick","Reject","Keep","X","Y"]);
+  assert.throws(()=>edit({...action,rows:[[{...item,markAt:2}]]}), /markAt/);
+  assert.deepEqual(action.rows,[[item]]);
+});

@@ -1,0 +1,244 @@
+import React, { type ReactNode, type CSSProperties } from "react"
+import { useCurrentFrame, useVideoConfig } from "remotion"
+import { ramp, type SceneItem, type WorkflowStyle } from "../workflowMotion"
+import { blue, ice, serif, center, shadow } from "./Stage"
+import { ScenePicture } from "./ScenePicture"
+
+type Design = { style: WorkflowStyle }
+type Mark = NonNullable<SceneItem["mark"]>
+
+export function InkMark({
+  mark,
+  progress,
+  style,
+  children,
+}: Design & { mark?: Mark; progress: number; children: ReactNode }) {
+  const dark = style === "tech",
+    ring = mark === "ring",
+    strike = mark === "strike"
+  const color = strike ? (dark ? "#ffa08e" : "#c63728") : dark ? ice : blue
+  if (!mark) return <>{children}</>
+  if (ring)
+    return (
+      <span style={{ position: "relative", display: "inline-block", maxWidth: "100%" }}>
+        {children}
+        <svg
+          viewBox="0 0 360 128"
+          preserveAspectRatio="none"
+          style={{ position: "absolute", inset: "-26% -7%", width: "114%", height: "153%", overflow: "visible" }}
+        >
+          <path
+            d="M303 17C205 4 12 0 8 66C1 139 346 144 352 67Q356 4 190 9"
+            fill="none"
+            stroke={color}
+            pathLength={1}
+            strokeDasharray={1}
+            strokeDashoffset={1 - progress}
+            strokeWidth={4}
+            strokeLinecap="round"
+            transform="rotate(-2 180 64)"
+          />
+        </svg>
+      </span>
+    )
+  const highlight = mark === "highlight"
+  const paint = highlight ? (dark ? "#1b666b" : "#ffdf78") : color
+  return (
+    <span
+      style={{
+        WebkitBoxDecorationBreak: "clone",
+        backgroundImage: strike && progress === 1 ? "none" : "linear-gradient(" + paint + "," + paint + ")",
+        backgroundRepeat: "no-repeat",
+        backgroundSize: 100 * progress + "% " + (highlight ? "93%" : strike ? "0.105em" : "0.075em"),
+        backgroundPosition: "0 " + (strike || highlight ? "55%" : "99%"),
+        textDecoration: strike && progress >= 1 ? "line-through" : "none",
+        textDecorationColor: paint,
+        textDecorationThickness: ".085em",
+      }}
+    >
+      {children}
+    </span>
+  )
+}
+
+type ElementProps = Design & {
+  item: SceneItem
+  seconds: number
+  columns?: number
+  pictureSize?: number
+  maximum?: number
+}
+export function SceneElement({ style, item, seconds, columns = 1, pictureSize = 232, maximum = 1 }: ElementProps) {
+  const { kind = "text", text, label, picture, scale = 1, mark, at = 0, markAt = at } = item
+  const dark = style === "tech",
+    editorial = style === "editorial"
+  const accent = dark ? ice : blue
+  const enter = at === 0 ? 1 : ramp(seconds, at, at + 0.24)
+  const draw = ramp(seconds, markAt, markAt + 0.36)
+  const chat = kind === "ask" || kind === "answer",
+    ask = kind === "ask",
+    note = kind === "note"
+  const hero = kind === "hero",
+    short = text.length <= 12
+  const textSize = chat
+    ? text.length > 45
+      ? 43
+      : 48
+    : hero
+      ? Math.min(columns === 1 ? 146 : 78, Math.max(52, Math.round(1350 / (columns * Math.max(1, text.length)))))
+      : columns === 1
+        ? short
+          ? 75
+          : text.length > 35
+            ? 47
+            : 54
+        : columns === 2
+          ? short
+            ? 55
+            : text.length > 19
+              ? 39
+              : 45
+          : 36
+  const bg = dark ? (ask ? "#224969" : "#104653") : ask ? "#dcecff" : note ? "#ffedab" : "#fffefa"
+  const face: CSSProperties = {
+    position: "relative",
+    boxSizing: "border-box",
+    maxWidth: "100%",
+    minWidth: 0,
+    ...(chat || note
+      ? {
+          padding: note ? "29px 44px" : "33px 40px",
+          background: bg,
+          boxShadow: editorial ? shadow : dark ? "inset 0 0 0 2px #cceeff33" : "0 9px 22px #1a30461c",
+          borderRadius: editorial ? 6 : chat ? (ask ? "36px 36px 5px 36px" : "36px 36px 36px 5px") : 25,
+          transform: editorial ? "rotate(" + (note ? -2 : ask ? 1 : -0.65) + "deg)" : undefined,
+          width: chat ? "93%" : "fit-content",
+        }
+      : { width: "100%", padding: "0 16px" }),
+  }
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: chat ? (ask ? "flex-end" : "flex-start") : "center",
+        minWidth: 0,
+        opacity: enter,
+        transform: "translateY(" + (1 - enter) * 36 + "px)",
+        textAlign: chat ? "left" : "center",
+      }}
+    >
+      {picture && (
+        <div style={{ ...center, height: pictureSize, alignItems: "flex-end", marginBottom: 34 }}>
+          <ScenePicture picture={picture} size={pictureSize * scale} style={style} />
+        </div>
+      )}
+      <div style={face}>
+        {editorial && note && (
+          <div
+            style={{
+              position: "absolute",
+              width: 106,
+              height: 32,
+              background: "#e1d3b499",
+              top: -18,
+              left: "38%",
+              transform: "rotate(4deg)",
+            }}
+          />
+        )}
+        {label && (
+          <div
+            style={{
+              fontWeight: 650,
+              fontSize: columns === 3 ? 26 : 32,
+              color: accent,
+              letterSpacing: "-.01em",
+              marginBottom: 12,
+            }}
+          >
+            {label}
+          </div>
+        )}
+        <div
+          style={{
+            fontSize: textSize,
+            fontWeight: hero ? 780 : 630,
+            lineHeight: 1.13,
+            textWrap: "balance",
+            fontVariantNumeric: "tabular-nums",
+            ...(editorial && !chat ? serif : {}),
+            ...(hero ? { letterSpacing: "-.04em" } : {}),
+          }}
+        >
+          <InkMark mark={mark} style={style} progress={draw}>
+            {text}
+          </InkMark>
+        </div>
+        {kind === "bar" && (
+          <div style={{ height: 32, marginTop: 18, background: dark ? "#ffffff20" : "#19355618", borderRadius: 8 }}>
+            <div
+              style={{
+                height: "100%",
+                borderRadius: 8,
+                background: accent,
+                width: 100 * ((item.value ?? 0) / (maximum || 1)) * ramp(seconds, at, at + 0.48) + "%",
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// The complete grid participates in layout from frame zero. Seeking and
+// revealing an item cannot move its neighbours or change the shared axis.
+export function SceneRows({ style, rows, seconds }: Design & { rows: SceneItem[][]; seconds?: number }) {
+  const frame = useCurrentFrame(),
+    { fps } = useVideoConfig()
+  const t = seconds ?? frame / fps
+  const maximum = Math.max(0, ...rows.flatMap((row) => row.map((i) => (i.kind === "bar" ? (i.value ?? 0) : 0))))
+  const pictured = rows.filter((row) => row.some((i) => i.picture)).length
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: rows.length > 3 ? 36 : 55,
+        minHeight: 920,
+        justifyContent: rows[0].some((i) => i.picture) && rows.length > 1 ? "flex-start" : "center",
+      }}
+    >
+      {rows.map((row, i) => {
+        const size = Math.min(
+          row.length === 3 ? 210 : row.length === 2 ? 313 : 420,
+          pictured > 2 ? 191 : pictured === 2 ? 235 : 410,
+        )
+        return (
+          <div
+            key={i}
+            style={{
+              display: "grid",
+              alignItems: "center",
+              gridTemplateColumns: "repeat(" + row.length + ",minmax(0,1fr))",
+              gap: 23,
+            }}
+          >
+            {row.map((item, j) => (
+              <SceneElement
+                key={j}
+                item={item}
+                columns={row.length}
+                style={style}
+                seconds={t}
+                pictureSize={size}
+                maximum={maximum}
+              />
+            ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+}

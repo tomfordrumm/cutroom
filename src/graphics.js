@@ -194,7 +194,7 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
       // Materialize the default without touching the saved plan or other overlay types.
       if (raw.workflowStyle !== undefined && o.props?.workflowStyle === undefined)
         o = { ...o, props: { ...o.props, workflowStyle: raw.workflowStyle } };
-      for (const msg of workflowProblems(o.props)) problems.push(where + ": " + msg);
+      for (const msg of workflowProblems(o.props, { duration: Math.min(end, duration) - start, illustrations: pack?.illustrations ?? [] })) problems.push(where + ": " + msg);
     }
     if (o.type === "zoom" && o.props?.mode === "push") {
       for (const [key, min, max] of [["scale", 1, 1.5], ["x", 0, 1], ["y", 0, 1]]) {

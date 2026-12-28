@@ -2,11 +2,24 @@ import type { PlacedOverlay } from "../types"
 
 export type WorkflowStyle = "realistic" | "editorial" | "tech"
 
+export type SceneItem = {
+  kind?: "text" | "hero" | "note" | "ask" | "answer" | "bar"
+  text: string
+  label?: string
+  picture?: "bag" | "box" | "bottle" | "sheet" | `pack:${string}`
+  scale?: number
+  mark?: "ring" | "underline" | "strike" | "highlight"
+  at?: number
+  markAt?: number
+  value?: number
+}
+
 export type WorkflowAction = {
+  rows?: SceneItem[][]
   workflowStyle?: WorkflowStyle
   names?: string[]
   exclude?: number
-  step: "brief" | "connect" | "filter" | "save" | "document" | "open" | "reply" | "send"
+  step: "brief" | "connect" | "filter" | "save" | "document" | "open" | "reply" | "send" | "compose"
   title: string
   items?: string[]
   body?: string

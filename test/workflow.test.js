@@ -14,13 +14,16 @@ test("unused inherited text does not force a removed demo back into the map", as
   assert.deepEqual(activeSources(files,graphics),files);
 });
 
-const examples = JSON.parse((await readFile(new URL("../instructions/guide/actions.md", import.meta.url), "utf8")).split("```json")[2].split("```")[0]);
+const guide = await readFile(new URL("../instructions/guide/actions.md", import.meta.url), "utf8");
+const snippets = Array.from(guide.matchAll(/```json\s*([\s\S]*?)```/g), m => JSON.parse(m[1]));
+const examples = snippets.find(Array.isArray);
+const composition = snippets.find(s => s.step === "compose");
 const validate = (props) => validateGraphics({ format:GRAPHICS_FORMAT, overlays:[
   { id:"proof", type:"workflow", start:1, end:4, props }
 ]}, { duration:5 }).overlays[0];
 
 test("all documented workflow actions validate, occupy the frame and count visible text", () => {
-  assert.deepEqual(examples.map(e => e.step), steps);
+  assert.deepEqual([...examples,composition].map(e => e.step), steps);
   for (const props of examples) {
     const layer = validate(props);
     assert.ok(isFullFrame(layer));
@@ -65,4 +68,32 @@ test("named records and exclusions are visible, intentional and aligned with row
   assert.throws(()=>validate({...filter,exclude:0}),/exclude/);
   assert.throws(()=>validate({...filter,workflowStyle:undefined}),/names/);
   assert.throws(()=>validate({...brief,workflowStyle:undefined}),/exclude/);
+});
+
+test("compose accepts the guide example across directions and exposes only visible copy", () => {
+  for (const workflowStyle of ["realistic","editorial","tech"]) {
+    const layer = validate({...composition,workflowStyle});
+    assert.ok(isFullFrame(layer));
+    assert.deepEqual(overlayText(layer).sort(), ["Срок проекта","План","10 дней","Факт","8 дней","−2 дня"].sort());
+  }
+  assert.throws(()=>validate({...composition,workflowStyle:undefined}),/workflowStyle/);
+  assert.throws(()=>validate({...examples[0],rows:composition.rows}),/rows/);
+});
+
+test("compose validates illustration references, numeric data, layout, and local clocks", () => {
+  const item = {text:"Good"};
+  const row = [item,item,item];
+  const parse = (rows, illustrations=[])=>validateGraphics({format:GRAPHICS_FORMAT,workflowStyle:"tech",
+    overlays:[{type:"workflow",start:2,end:6,props:{step:"compose",title:"Test",rows}}]},
+    {duration:5,pack:{illustrations}}).overlays[0];
+  const picture={text:"One",picture:"pack:sample",scale:.7};
+  for (const rows of [null, [], [null],[[]],[[...row,item]],[row,row,row,row],Array(6).fill([item]),[[picture]],
+    ...[null,{}, {text:" "},{text:"x".repeat(81)},{...item,picture:"https://example.com/x.png"},
+      {...item,picture:"pack:../sample"},{...item,scale:1},{...item,picture:"bag",scale:2},
+      {...item,at:3},{...item,at:-1},{...item,markAt:1},{...item,mark:"strike",at:2,markAt:1},
+      {...item,kind:"bar"},{...item,kind:"bar",value:-1},{...item,kind:"bar",value:Infinity},
+      {...item,mark:"wrong"},{...item,kind:"unknown"},{...item,html:"script"}].map(o=>[[o]])])
+    assert.throws(()=>parse(rows),/rows|compose/);
+  const rows=[[picture],[{text:"None",kind:"bar",value:0}],[{text:"Two",kind:"note",at:1,mark:"ring",markAt:2}]];
+  assert.deepEqual(parse(rows,[{id:"sample"}]).props.rows,rows);
 });

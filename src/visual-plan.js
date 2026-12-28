@@ -4,6 +4,7 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
 import { checkScope, protectedLayers } from "./visual-revision.js";
+import { compositionText } from "./composition.js";
 import { workflowProblems, workflowStyleError } from "./workflow.js";
 
 const read = async (dir, name) => readFile(path.join(dir,name), "utf8").catch(e => {
@@ -48,13 +49,13 @@ export function compileVisual(scope, plan) {
       // A revision is scoped. Never change the global default on an existing cut.
       const inherited = plan.workflowStyle ?? (original.type === "workflow" ? original.props?.workflowStyle : undefined) ?? graphics.workflowStyle;
       if (props.workflowStyle === undefined && inherited !== undefined) props.workflowStyle = inherited;
-      const errors = workflowProblems(props);
-      if (errors.length) fail(id + ": " + errors.join(", "));
       return { id: i ? replace + "-" + i : replace, type: "workflow", start: +(original.start + at).toFixed(6), props };
     });
     parts.forEach((part,i) => {
       part.end = parts[i+1]?.start ?? original.end;
       if (part.end <= part.start) fail(id + ": at вне слоя или нарушен порядок");
+      const errors = workflowProblems(part.props, {duration: part.end - part.start});
+      if (errors.length) fail(id + ": " + errors.join(", "));
     });
     if (presenter) {
       // The workflow fades the portrait by 74%. Stop the backing clip
@@ -68,7 +69,7 @@ export function compileVisual(scope, plan) {
     scene.overlays = scene.overlays.flatMap(swap);
     graphics.overlays = graphics.overlays.flatMap(o => o === original ? parts : remove.includes(o.id) ? [] : [o]);
     scene.text = [...new Set(parts.flatMap(({props:p}) =>
-      [p.title, ...(p.items ?? []), p.body, p.text, p.button, ...(p.sources ?? []), ...(p.names ?? [])]).filter(Boolean))];
+      [p.title, ...(p.items ?? []), p.body, p.text, p.button, ...(p.sources ?? []), ...(p.names ?? []), ...compositionText(p)]).filter(Boolean))];
     for (const k of ["show","adds","carry","reading","before","action","result","device"]) {
       if (patch[k] !== undefined) scene[k] = patch[k];
     }

@@ -26,6 +26,7 @@
 // many primitives fails the check.
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { compositionText } from "./composition.js";
 import { sourceRangeToProgram } from "./timeline.js";
 import { loadVersion } from "./cut.js";
 import { isFullFrame } from "./graphics.js";
@@ -95,6 +96,7 @@ export async function readScenes(dir) {
 export function overlayText(overlay) {
   const props = overlay.props ?? {};
   const messages = overlay.type === "chat" && Array.isArray(props.messages) ? props.messages.map((m) => clean(m?.text)).filter(Boolean) : [];
+  if (overlay.type === "workflow") messages.push(...compositionText(props));
   if (overlay.type === "workflow" && Array.isArray(props.names)) messages.push(...props.names);
   if (overlay.type === "workflow" && props.button) messages.push(clean(props.button));
   if (overlay.type === "workflow" && Array.isArray(props.sources)) messages.push(...props.sources);

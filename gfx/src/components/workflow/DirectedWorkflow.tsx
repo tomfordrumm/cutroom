@@ -4,10 +4,18 @@ import type { OverlayProps } from "../../types"
 import { joinState, ramp, sameSelection, type WorkflowAction as Action, type Trail } from "../workflowMotion"
 import { WorkflowStage, type Direction } from "./Stage"
 import { DocumentFile, InstructionSheet, ToolConnections } from "./Objects"
+import { SceneRows } from "./SceneRows"
 import { Conversation, RecordList } from "./Records"
 
-export function WorkflowContent({ data, context, ...direction }: Direction & { data: Action; context?: Trail }) {
+export function WorkflowContent({
+  data,
+  context,
+  seconds,
+  ...direction
+}: Direction & { data: Action; context?: Trail; seconds?: number }) {
   switch (data.step) {
+    case "compose":
+      return <SceneRows style={direction.style} rows={data.rows!} seconds={seconds} />
     case "brief":
       return <InstructionSheet {...direction} items={data.items!} exclude={data.exclude} />
     case "connect":
@@ -31,7 +39,10 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
   const frame = useCurrentFrame()
   const end = Math.max(1, durationInFrames - 1)
   const previous = current.trail?.previous
-  const prior = previous?.workflowStyle === style ? previous : undefined
+  const prior =
+    previous?.workflowStyle === style && previous.step !== "compose" && current.step !== "compose"
+      ? previous
+      : undefined
   const { leaving, exit, enter } = joinState(current, prior, frame / fps, end / fps)
   const data = leaving ? prior! : current
   const context = leaving ? current.trail?.prior : current.trail
@@ -40,7 +51,14 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
   const closed = portrait ? ramp(progress, 0.67, 0.74) : 1
   const dir = { style, progress }
   return (
-    <WorkflowStage {...dir} portrait={portrait} closed={closed} theme={theme} title={data.title}>
+    <WorkflowStage
+      openSurface={data.step === "compose"}
+      {...dir}
+      portrait={portrait}
+      closed={closed}
+      theme={theme}
+      title={data.title}
+    >
       <div
         style={{
           minHeight: 610,
@@ -51,7 +69,7 @@ export function DirectedWorkflow({ props, theme }: OverlayProps) {
           transform: "translateY(" + (leaving ? -exit : 1 - enter) * 18 + "px)",
         }}
       >
-        <WorkflowContent {...dir} data={data} context={context} />
+        <WorkflowContent {...dir} seconds={frame / fps} data={data} context={context} />
       </div>
     </WorkflowStage>
   )

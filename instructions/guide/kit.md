@@ -112,3 +112,21 @@ import { ToolConnections } from "cutroom"
 
 <ToolConnections style="tech" progress={progress} items={["Почта", "CRM"]} />
 ```
+
+## Свободная композиция
+
+Для монтажа из данных достаточно `step: "compose"` из `guide/actions.md`. В TSX можно использовать те же элементы по отдельности. Все получают `style` типа `WorkflowStyle`. Время `seconds` — секунды от начала действия, размеры в системе координат сцены.
+
+- `SceneRows` принимает `rows` типа `SceneItem[][]` и необязательный seconds. Сетка резервирует место до появления элемента. У всех полос одна максимальная величина и общий ноль. Сравниваемые полосы помещай в ряды одинаковой ширины.
+- `SceneElement` принимает item типа `SceneItem`, seconds и необязательные columns, pictureSize и maximum (для bar). Поля элемента описаны в `guide/actions.md`.
+- `ScenePicture` принимает picture и size. Предмет из пакета передавай как `pack:ID`, проверив ID в illustrations.md.
+- `InkMark` оборачивает текст, принимает mark и progress от 0 до 1. Для свободного поля без папки передай в `WorkflowStage` свойство `openSurface`.
+
+```tsx
+import { SceneRows } from "cutroom"
+
+<SceneRows style="tech" rows={[
+  [{kind: "bar", label: "До", text: "12 часов", value: 12}],
+  [{kind: "bar", label: "После", text: "7 часов", value: 7, at: 1}]
+]} />
+```
