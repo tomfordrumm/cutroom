@@ -97,6 +97,8 @@ export function candidates(report, scenes, metrics) {
     const flag = (reason,score) => { reasons.push(reason); rank = Math.max(rank,score); };
     const {samples,changes} = metrics[index];
     const empty = samples.filter(s=>s.spread<5 && s.edges<0.002).length;
+    if (samples.slice(1).some(s=>s.edgeLines>=2) || samples.filter(s=>s.edgeLines>0).length>=2)
+      flag("строки текста у края, проверь обрезку",4);
     if (empty>=2) flag("почти пустой кадр",5);
     // Hair, clothing and other high-frequency textures also form small
     // connected components. Prefer corroborated signals over scene order.

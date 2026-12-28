@@ -119,3 +119,11 @@ test("prioritize corroborated warnings and discard textured backgrounds",()=>{
   const result=candidates(report,[{id:"dense",text:["1234567890".repeat(5)]}],data);
   assert.deepEqual(result.map(c=>c.id),["dense","chat"]);
 });
+
+test("visible edge clipping outranks density, a transient entrance alone is allowed",()=>{
+  const report={scenes:["enter","fine","zoom"].map(id=>({id,start:0,end:2})),overlays:[]};
+  const data=[[3,0,0],[0,0,0],[0,3,3]].map((lines,i)=>({
+    samples:lines.map(edgeLines=>({edges:.03,spread:25,fineLines:i===1?2:0,edgeLines})), changes:[.3,.3]
+  }));
+  assert.deepEqual(candidates(report,[],data).map(c=>c.id),["zoom","fine"]);
+});

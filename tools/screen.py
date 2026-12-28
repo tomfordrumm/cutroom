@@ -8,6 +8,25 @@ import numpy as np
 cv2.setNumThreads(1)
 
 
+def edge_lines(image):
+    # Count distinct rows of glyph-sized contours reaching the physical edge.
+    # Require nearby letter-like neighbours to exclude a window border or rule.
+    h, w = image.shape
+    gray = cv2.resize(image, (360, round(360*h/w)), interpolation=cv2.INTER_AREA)
+    edges = cv2.Canny(gray, 48, 112)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(edges)
+    glyphs = [(int(x), int(y+height/2), int(width)) for x, y, width, height, area in stats[1:]
+              if 4 <= height <= 23 and 1 <= width <= 32 and area >= 5]
+    lines = []
+    for x, y, width in glyphs:
+        if x > 2 and x+width < 358:
+            continue
+        if sum(1 for xx, yy, _ in glyphs if abs(yy-y) <= 5 and 3 < abs(xx-x) < 100) >= 4:
+            if all(abs(prev-y)>7 for prev in lines):
+                lines.append(y)
+    return len(lines)
+
+
 def sample(file):
     image = cv2.imread(file, cv2.IMREAD_GRAYSCALE)
     if image is None:
@@ -23,7 +42,7 @@ def sample(file):
     glyphs = [int(y) for x, y, width, height, area in stats[1:]
               if 3 <= height <= 8 and 2 <= width <= 12 and area >= 5]
     lines = sum(v >= 8 for v in np.bincount(np.array(glyphs, dtype=int)//9))
-    return phone, dict(edges=round(ink, 5), spread=round(float(phone.std()), 2), fineLines=int(lines))
+    return phone, dict(edges=round(ink, 5), spread=round(float(phone.std()), 2), fineLines=int(lines), edgeLines=edge_lines(image) if ink < .1 else 0)
 
 
 def main():
