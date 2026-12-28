@@ -33,7 +33,7 @@ export async function stageUsage(file) {
       run = { agent: header[1], phases: {}, total: null };
       runs.push(run);
       seen = new Map();
-      phase = "inspect";
+      phase = line.includes("visual-review") ? "review" : "inspect";
       collector = usageCollector(run.agent);
       continue;
     }

@@ -29,7 +29,7 @@ import { materializeVisual, correction } from "./visual-plan.js";
 import { currentReview } from "./review-key.js";
 import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
-import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent } from "./agent.js";
+import { agentStatus, AGENT_LABELS, normalizeAgentModels, runAgent, runDecision } from "./agent.js";
 import { limitMessage } from "./agent-limit.js";
 import { config, versionName, videoDir } from "./config.js";
 import { addMessage, db, getSetting, getVideo, messageAttachments, now, updateJob, updateVideo } from "./db.js";
@@ -602,6 +602,7 @@ export async function runEditJob(job, { signal }) {
     const agentStarted = resume?.agentStarted ?? Date.now();
     // Only the run that continues after a pause resumes a session; later attempts start afresh as before.
     let session = resume?.sessionId ?? null;
+    let decisionUsed = Boolean(resume?.decisionUsed);
     for (let attempt = resume?.attempt ?? 1; attempt <= 2; attempt++, session = null) {
       step("agent", session ? `${AGENT_LABELS[agent]} продолжает после лимита` : attempt === 1 ? `${AGENT_LABELS[agent]} изучает материал` : `${AGENT_LABELS[agent]} исправляет ответ`);
       const runStarted = now();
@@ -628,7 +629,7 @@ export async function runEditJob(job, { signal }) {
       if (result.limit) {
         const worked = (agentRun.usage?.outputTokens ?? 0) > 0;
         throw new LimitPause(limitMessage(AGENT_LABELS[agent], result.limit, { worked }), {
-          version: number, agent, sessionId, attempt, prompt, agentStarted, usage: agentRun.usage, limit: result.limit,
+          version: number, agent, sessionId, attempt, prompt, agentStarted, decisionUsed, usage: agentRun.usage, limit: result.limit,
         });
       }
       try {
@@ -637,11 +638,34 @@ export async function runEditJob(job, { signal }) {
         if (result.exitCode !== 0 && !(await answerWrittenSince(dir, agentStarted))) {
           throw new Error(`${AGENT_LABELS[agent]} завершился с кодом ${result.exitCode}. ${result.lastError}`.trim());
         }
-        if (scope) visualChecks.push({attempt, ...await materializeVisual(scope,dir)});
+        if (scope) {
+          const review = decisionUsed ? undefined : async (prompt) => {
+            decisionUsed = true;
+            step("review","Проверяю спорные элементы графики");
+            const startedAt = now();
+            let check;
+            try {
+              check = await runDecision(agent,{prompt,model,logPath,signal});
+            } catch (error) {
+              signal.throwIfAborted();
+              // A missing optional decision must never restart the editor.
+              agentRun.decision = {status:"unavailable",error:error.message.slice(0,160)};
+              return null;
+            }
+            recordRun({videoId:video.id,version:number,jobId:job.id,attempt,agent,model:check.model,
+              effort:"low",usage:check.usage,exitCode:check.exitCode,startedAt,source:"visual-review"});
+            agentRun.usage = addUsage(agentRun.usage,check.usage);
+            agentRun.decision = {usage:check.usage,exitCode:check.exitCode};
+            signal.throwIfAborted();
+            return check.exitCode===0 && !check.limit ? check.decision : null;
+          };
+          visualChecks.push({attempt,...await materializeVisual(scope,dir,{review})});
+        }
         await assertVisual(scope, dir);
         answer = await validateVersion(dir, packet, media.duration);
         await ensureDirection(dir);
       } catch (error) {
+        signal.throwIfAborted();
         if (attempt === 2 || /завершился с кодом/.test(error.message)) throw error;
         prompt = scope ? correction([error.message]) : `${basePrompt}\n\nПредыдущий ответ не прошёл проверку: ${error.message}\nИсправь файлы ответа и проверь склейку, план (cutroom scenes check для v3) и графику, если она есть.`;
         continue;

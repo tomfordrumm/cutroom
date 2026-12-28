@@ -2,7 +2,7 @@
 const kinds = ["text", "hero", "note", "ask", "answer", "bar"];
 const marks = ["ring", "underline", "strike", "highlight"];
 const objects = ["bag", "box", "sheet", "bottle"];
-const fields = new Set(["id", "focusAt", "kind", "text", "label", "picture", "scale", "value", "mark", "at", "markAt"]);
+const fields = new Set(["id", "focusAt", "kind", "text", "label", "picture", "scale", "value", "mark", "markTarget", "at", "markAt"]);
 
 export function compositionText(props) {
   if (props?.step !== "compose" || !Array.isArray(props.rows)) return [];
@@ -36,6 +36,8 @@ export function compositionProblems(rows, { duration = Infinity, illustrations }
       if (typeof text !== "string" || !text.trim() || text.length > 80) bad("text: до 80 символов");
       if (label !== undefined && (typeof label !== "string" || !label.trim() || label.length > 24)) bad("label: до 24 символов");
       if (!kinds.includes(kind)) bad("kind: " + kinds.join(", "));
+      if (item.markTarget !== undefined && (item.markTarget !== "label" || !label || mark !== "strike"))
+        bad("markTarget: label только для зачёркивания подписи");
       if (mark !== undefined && !marks.includes(mark)) bad("mark: " + marks.join(", "));
       if (picture !== undefined && !objects.includes(picture)) {
         if (typeof picture !== "string" || !/^pack:[a-zA-Z0-9_-]+$/.test(picture)) bad("picture: " + objects.join(", ") + ", pack:ID");

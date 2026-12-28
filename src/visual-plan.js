@@ -4,6 +4,7 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
 import { checkScope, protectedLayers } from "./visual-revision.js";
+import { repairVisual } from "./visual-repair.js";
 import { compositionText } from "./composition.js";
 import { workflowProblems, workflowStyleError } from "./workflow.js";
 
@@ -110,14 +111,23 @@ export function restoreFields(scope, draft, edited) {
   return { map, graphics };
 }
 
-export async function materializeVisual(scope,dir) {
+export async function materializeVisual(scope,dir,{ review } = {}) {
   const raw = await read(dir,"visual.json");
-  const plan = raw === null ? null : JSON.parse(raw);
+  let plan = raw === null ? null : JSON.parse(raw);
   if (raw !== null && !plan) fail("ожидается объект");
   const restored = [];
-  let result;
+  let result, audit;
   if (plan) {
     result = compileVisual(scope,plan);
+    const repaired = await repairVisual(scope,plan,result.graphics,review);
+    audit = repaired.audit;
+    if (!same(plan,repaired.plan)) {
+      result = compileVisual(scope,repaired.plan);
+      await save(dir,"visual.before-repair.json",plan);
+      plan = repaired.plan;
+      await save(dir,"visual.json",plan);
+    }
+    if (audit) await save(dir,"visual.repair.json",audit);
     if (plan.reply !== undefined) {
       if (!filled(plan.reply)) fail("reply должен быть текстом");
       await writeFile(path.join(dir,"reply.md"),plan.reply.trim()+"\n");
@@ -147,7 +157,7 @@ export async function materializeVisual(scope,dir) {
     else await writeFile(path.join(dir,name), original);
     restored.push(name);
   }
-  return { restored, workflow: result.graphics.overlays.filter(o => o.type === "workflow").map(o => o.props.step) };
+  return { restored, audit, workflow: result.graphics.overlays.filter(o => o.type === "workflow").map(o => o.props.step) };
 }
 
 // Never put raw renderer logs, contact sheets or the entire map in a retry.

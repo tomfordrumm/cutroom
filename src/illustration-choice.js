@@ -78,15 +78,16 @@ export function pictureOptions(scenes, pictures, includeSmallPack = true) {
   return [...lines, "Подсказки, не обязательный набор. Полный каталог при необходимости в illustrations.md."].join("\n");
 }
 
-// Audit the actual program frames after timeline placement. A heuristic
-// cannot veto an author's metaphor or trigger a paid retry.
+// Report program-frame issues without editing the timeline. Only scoped
+// visual revisions can ask a separate reviewer about specific choices.
 export function reviewPictureChoices(overlays, fps) {
   const issues = [];
   const steps = overlays.filter(o=>o.type === "workflow").sort((a,b)=>a.from-b.from);
   for (const [index, layer] of steps.entries()) {
     const {props,from,to,id} = layer;
     if (props.step !== "compose") continue;
-    const warn = (code, message) => issues.push({id,code,message});
+    let position;
+    const warn = (code, message) => issues.push({id,code,message,...position});
     const rows = props.rows, items = rows.flat();
     const previous = steps[index-1];
     const prior = previous?.to === from && previous.props.step === "compose" &&
@@ -94,11 +95,12 @@ export function reviewPictureChoices(overlays, fps) {
     const focusFrames = new Set(), widths = new Set();
     if (!props.title && items.every(i=>(i.at ?? 0) > 0.5))
       warn("empty-start","Сцена начинается с пустого экрана дольше полусекунды.");
-    for (const row of rows) {
-      for (const item of row) {
+    for (const [r,row] of rows.entries()) {
+      for (const [c,item] of row.entries()) {
+        position = { row:r, column:c };
         const name = item.id ?? item.text;
         if (item.kind === "bar") widths.add(row.length);
-        if (item.mark === "strike" && item.label && /\d/.test(item.text))
+        if (item.mark === "strike" && item.markTarget !== "label" && item.label && /\d/.test(item.text))
           warn("strike-value",name+" — зачёркивается само значение, подпись остаётся. Проверь смысл.");
         if (item.focusAt !== undefined) {
           const frame = Math.round(item.focusAt*fps);
@@ -116,6 +118,7 @@ export function reviewPictureChoices(overlays, fps) {
           warn("paper",name+" — проверь, действительно ли это документ. Можно оставить только текст.");
       }
     }
+    position = undefined;
     if (widths.size > 1) warn("bar-scale","Полосы в разных сетках нельзя сравнивать по длине.");
   }
   return issues;

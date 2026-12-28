@@ -191,7 +191,9 @@ export function SceneElement({
                 marginBottom: mark === "ring" ? 29 : 12,
               }}
             >
-              {label}
+              <InkMark mark={item.markTarget === "label" ? mark : undefined} style={style} progress={draw}>
+                {label}
+              </InkMark>
             </div>
           )}
           <div
@@ -206,7 +208,7 @@ export function SceneElement({
               ...(hero ? { letterSpacing: "-.04em" } : {}),
             }}
           >
-            <InkMark mark={mark} style={style} progress={draw}>
+            <InkMark mark={item.markTarget === "label" ? undefined : mark} style={style} progress={draw}>
               {item.id || priority !== "default" ? keepUnits(text) : text}
             </InkMark>
           </div>

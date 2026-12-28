@@ -10,6 +10,7 @@ export type SceneItem = {
   label?: string
   picture?: "bag" | "box" | "bottle" | "sheet" | `pack:${string}`
   scale?: number
+  markTarget?: "label"
   mark?: "ring" | "underline" | "strike" | "highlight"
   at?: number
   markAt?: number

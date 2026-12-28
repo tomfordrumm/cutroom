@@ -2,6 +2,8 @@
 // version folder. Cutroom never reads the agents' credentials; it only checks
 // whether the CLI has signed in, by the presence of its own auth file.
 import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createWriteStream, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -90,7 +92,17 @@ export function normalizeAgentModels(value = {}) {
  * the agent continues that conversation, its context intact, instead of
  * starting over: after a usage limit it picks up where it stopped.
  */
-export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume = null } = {}) {
+export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume = null, reviewOnly = false } = {}) {
+  if (reviewOnly) {
+    // One small decision packet in an empty directory, no editor session.
+    const chosen = model ? ["--model",model] : [];
+    if (agent === "claude") return ["claude", ["-p", prompt, "--output-format","stream-json","--verbose",
+      "--restricted","--strict-mcp-config","--tools","","--no-session-persistence","--effort","low",
+      "--max-budget-usd","0.15", ...chosen]];
+    if (agent === "codex") return ["codex", ["exec","--json","--ephemeral","--skip-git-repo-check",
+      "--sandbox","read-only","-C",cwd,"-c","model_reasoning_effort=\"low\"","-c","project_doc_max_bytes=0",
+      "-c","mcp_servers={}",...chosen,prompt]];
+  }
   if (agent === "claude") {
     const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"];
     if (resume) args.push("--resume", resume);
@@ -145,13 +157,15 @@ function describe(agent, event) {
  * sessionId is the conversation to pass as `resume` to continue it,
  * rejects on spawn failure or abort (a cancelled run reports no usage). Every output line is appended to logPath.
  */
-export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {} }) {
-  const [command, args] = commandFor(agent, prompt, cwd, { model, effort, resume });
+export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {}, reviewOnly = false }) {
+  signal?.throwIfAborted();
+  const [command, args] = commandFor(agent, prompt, cwd, { model, effort, resume, reviewOnly });
   const log = createWriteStream(logPath, { flags: "a" });
-  log.write(`\n=== ${new Date().toISOString()} ${command} model=${model || "default"} effort=${effort || "default"}${resume ? ` resume=${resume}` : ""} ===\n`);
+  log.write(`\n=== ${new Date().toISOString()} ${command} model=${model || "default"} effort=${effort || "default"}${reviewOnly ? " visual-review" : ""}${resume ? ` resume=${resume}` : ""} ===\n`);
   return new Promise((resolve, reject) => {
     // The clip engines' browser, Python and no-telemetry settings, for the engines' own commands.
     const child = spawn(command, args, { cwd, env: { ...process.env, ...engineEnv(), CI: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+    let decision = "";
     let buffer = "";
     let lastError = "";
     let usedModel = null;
@@ -165,6 +179,11 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
         if (event.type === "system" && event.subtype === "init" && event.model) usedModel = event.model;
         if (!usedModel && typeof event.model === "string") usedModel = event.model;
         usage.add(event);
+        if (reviewOnly) {
+          if (agent === "claude" && event.type === "result" && !event.is_error) decision = event.result;
+          if (agent === "codex" && event.type === "item.completed" && event.item?.type === "agent_message")
+            decision = event.item.text;
+        }
         limit = mergeLimit(limit, limitFromEvent(agent, event));
         // Claude Code names its session in every event, Codex once at the start.
         if (typeof event.session_id === "string") sessionId = event.session_id;
@@ -195,7 +214,21 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
       signal?.removeEventListener("abort", abort);
       log.end();
       if (signal?.aborted) reject(new Error("Отменено"));
-      else resolve({ exitCode: code, lastError, model: usedModel ?? (model || null), usage: usage.result(), limit, sessionId });
+      else resolve({ ...(reviewOnly ? {decision} : {}), exitCode: code, lastError, model: usedModel ?? (model || null), usage: usage.result(), limit, sessionId });
     });
   });
+}
+
+// No full-version instructions, session history or write access for this pass.
+export async function runDecision(agent, { prompt, logPath, model, signal }) {
+  if (prompt.length > 4200) throw new Error("Слишком большой запрос проверки");
+  signal?.throwIfAborted();
+  const cwd = await mkdtemp(path.join(tmpdir(), "cutroom-decision-"));
+  try {
+    const timeout = AbortSignal.timeout(45000);
+    return await runAgent(agent, {prompt,cwd,logPath,model,effort:"low",reviewOnly:true,
+      signal: signal ? AbortSignal.any([signal,timeout]) : timeout});
+  } finally {
+    await rm(cwd,{recursive:true,force:true});
+  }
 }
