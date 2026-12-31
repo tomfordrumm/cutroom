@@ -93,7 +93,7 @@ export function normalizeAgentModels(value = {}) {
  * the agent continues that conversation, its context intact, instead of
  * starting over: after a usage limit it picks up where it stopped.
  */
-export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume = null, reviewOnly = false, imageFile = null } = {}) {
+export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume = null, reviewOnly = false, imageFile = null, semantic = false } = {}) {
   if (reviewOnly) {
     // One small decision packet in an empty directory, no editor session.
     const chosen = model ? ["--model",model] : [];
@@ -101,6 +101,7 @@ export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume
       "--restricted","--strict-mcp-config","--tools","","--no-session-persistence","--effort","low",
       "--max-budget-usd","0.15", ...chosen]];
     if (agent === "codex") return ["codex", ["exec","--json","--ephemeral","--skip-git-repo-check",
+      ...(semantic ? ["--ignore-user-config","--no-read-memories","--no-subagents","--web-search","disabled","-c","features.shell_tool=false"] : []),
       "--sandbox","read-only","-C",cwd,"-c","model_reasoning_effort=\"low\"","-c","project_doc_max_bytes=0",
       "-c","mcp_servers={}",...chosen,...(imageFile ? ["--image",imageFile,"--"] : []),prompt]];
   }
@@ -160,7 +161,7 @@ function describe(agent, event) {
  * sessionId is the conversation to pass as `resume` to continue it,
  * rejects on spawn failure or abort (a cancelled run reports no usage). Every output line is appended to logPath.
  */
-export async function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {}, reviewOnly = false, image = null, imageFile = null, managedReview = false }) {
+export async function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {}, reviewOnly = false, image = null, imageFile = null, managedReview = false, semantic = false }) {
   signal?.throwIfAborted();
   if (managedReview && !reviewOnly && !resume) {
     prompt = await editorPrompt(cwd, prompt);
@@ -170,7 +171,7 @@ export async function runAgent(agent, { prompt, cwd, logPath, signal, model = ""
     image = await readFile(path.resolve(cwd, imageFile));
     signal?.throwIfAborted();
   }
-  const [command, args] = commandFor(agent, prompt, cwd, { model, effort, resume, reviewOnly, imageFile });
+  const [command, args] = commandFor(agent, prompt, cwd, { model, effort, resume, reviewOnly, imageFile, semantic });
   const log = createWriteStream(logPath, { flags: "a" });
   log.write(`\n=== ${new Date().toISOString()} ${command} model=${model || "default"} effort=${effort || "default"}${reviewOnly ? " visual-review" : ""}${resume ? ` resume=${resume}` : ""} ===\n`);
   return new Promise((resolve, reject) => {
@@ -246,15 +247,15 @@ export async function runAgent(agent, { prompt, cwd, logPath, signal, model = ""
 }
 
 // No full-version instructions, session history or write access for this pass.
-export async function runDecision(agent, { prompt, logPath, model, signal, image = null }) {
-  if (prompt.length > 4200) throw new Error("Слишком большой запрос проверки");
+export async function runDecision(agent, { prompt, logPath, model, signal, image = null, semantic = false }) {
+  if (prompt.length > (semantic ? 8000 : 4200)) throw new Error("Слишком большой запрос проверки");
   signal?.throwIfAborted();
   const cwd = await mkdtemp(path.join(tmpdir(), "cutroom-decision-"));
   try {
     const timeout = AbortSignal.timeout(45000);
     const imageFile = image ? path.join(cwd,"frames.jpg") : null;
     if (image && agent==="codex") await writeFile(imageFile,image);
-    return await runAgent(agent, {prompt,cwd,logPath,model,effort:"low",reviewOnly:true,image,imageFile,
+    return await runAgent(agent, {prompt,cwd,logPath,model,effort:"low",reviewOnly:true,image,imageFile,semantic,
       signal: signal ? AbortSignal.any([signal,timeout]) : timeout});
   } finally {
     await rm(cwd,{recursive:true,force:true});

@@ -29,6 +29,7 @@ import { writeVisualContext } from "./visual-context.js";
 import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
 import { materializeVisual, correction } from "./visual-plan.js";
 import { autoReview, screenReview, screenDefects } from "./full-review.js";
+import { observePreview } from "./observe.js";
 import { transitionFeedback } from "./transition-feedback.js";
 import { sceneOverview } from "./scene-overview.js";
 import { currentReview } from "./review-key.js";
@@ -890,9 +891,24 @@ export async function runEditJob(job, { signal }) {
       return reviewGraphics(dir, { duration: media.duration, size: previewSize, onProgress: (message) => step("review", message) });
     }).catch(error => ({ status: "error", checkedAt: null, error: error.message }));
   }
+  // Observation is opt-in and deliberately outside both correction attempts.
+  const semanticReview = !scope && graphicsResult && agentRun ? await observePreview({
+    mode:process.env.CUTROOM_SEMANTIC_REVIEW, dir, agent, model:agentRun.model, signal,
+    decide:async (provider, options) => {
+      const startedAt = now();
+      const check = await runDecision(provider,options);
+      recordRun({videoId:video.id,version:number,jobId:job.id,agent:provider,model:check.model,
+        effort:"low",usage:check.usage,exitCode:check.exitCode,startedAt,source:"semantic-review"});
+      const attempts = agentRun.usage?.attempts;
+      agentRun.usage = addUsage(agentRun.usage,check.usage);
+      if (agentRun.usage && attempts) agentRun.usage.attempts = attempts;
+      return check;
+    }
+  }) : undefined;
   await writeJson(path.join(dir, "build.json"), {
     agent,
     agentRun,
+    semanticReview,
     fullChecks: fullChecks.length ? fullChecks : undefined,
     referenceCheck,
     visualChecks: scope ? visualChecks : undefined,
