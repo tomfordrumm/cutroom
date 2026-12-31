@@ -16,7 +16,7 @@
 import { savedWordTiming } from "@openroughcut/core/word-timing.js";
 
 /** Rules a version is built with, frozen in its context.json. Versions made before have none. */
-export const WORD_CUTS_VERSION = 1;
+export const WORD_CUTS_VERSION = 3;
 
 /** A gap longer than this is a scene of its own, not a pause in a joke. */
 const GAG_MAX_GAP = 3;

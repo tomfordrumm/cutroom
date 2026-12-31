@@ -45,3 +45,12 @@ test("AGENTS.md keeps rules, references live in guide", async () => {
   for (const name of ["elements.md", "kit.md", "motion.md", "storyboard.md", "library.md", "clips.md", "images.md", "revisions.md"]) assert.match(agents, new RegExp(`guide/${name.replace(".", "\\.")}`));
   assert.match(agents, /\/opt\/cutroom/);
 });
+
+test("the typing and blinking helpers work together through moves", async () => {
+  const { moves, caretOn } = await import("../gfx/src/moves.ts");
+  assert.equal(moves.caretOn, caretOn);
+  assert.equal(moves.caretOn(20, true, 30), true);
+  assert.equal(moves.caretOn(20, false, 30), false);
+  assert.equal(moves.caretOn(30, false, 30), true);
+  assert.equal(moves.typeOn("поиск", 30, 0, 20), "поиск");
+});

@@ -154,6 +154,8 @@ export type TransitionKind = "dissolve" | "whip" | "zoomBlur" | "pushThrough" | 
 
 export type TransitionProps = {
   kind: TransitionKind
+  /** Keep an independent lower layer visible during a reveal. */
+  transparentBase?: boolean
   /** The scene that leaves. */
   from: ReactNode
   /** The scene that arrives. */
@@ -181,11 +183,11 @@ export type TransitionProps = {
  * 18–26, lightLeak 18–30, pixelSort 20–30, iris 24–36, paperTear 24–36,
  * hyperspace 30–48.
  */
-export function Transition({ kind, from, to, start, end, direction = "left", blur = 16, seed, x = 0.5, y = 0.42 }: TransitionProps) {
+export function Transition({ kind, transparentBase = false, from, to, start, end, direction = "left", blur = 16, seed, x = 0.5, y = 0.42 }: TransitionProps) {
   const frame = useCurrentFrame()
   const { u, width, height, accent, theme } = useStage()
   // Under both scenes: a cross-fade must not let the video show through.
-  const ground = <AbsoluteFill style={{ background: theme.background }} />
+  const ground = transparentBase ? null : <AbsoluteFill style={{ background: theme.background }} />
   if (frame < start) return <AbsoluteFill>{from}</AbsoluteFill>
   if (frame >= end) return <AbsoluteFill>{to}</AbsoluteFill>
   const p = interpolate(frame, [start, end], [0, 1], CLAMP)

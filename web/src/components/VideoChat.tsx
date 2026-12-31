@@ -1,4 +1,4 @@
-import { ArrowUp, BookA, Check, MapPin, Sparkles, X } from "lucide-react"
+import { ArrowUp, BookA, Check, MapPin, Scan, Sparkles, X } from "lucide-react"
 import { Link } from "react-router-dom"
 import { useState } from "react"
 import { toast } from "sonner"
@@ -9,26 +9,13 @@ import { ChatContainerContent, ChatContainerRoot } from "@/components/ui/chat-co
 import { Message, MessageContent } from "@/components/ui/message"
 import { PromptInput, PromptInputAction, PromptInputActions, PromptInputTextarea } from "@/components/ui/prompt-input"
 import { ScrollButton } from "@/components/ui/scroll-button"
-import { fmtDate, fmtSpan, isActive, post, vname, type Proposal, type VideoDetail } from "@/lib/api"
+import { fmtDate, fmtFrame, fmtSpan, type Message as ChatMessage, isActive, post, vname, type Proposal, type VideoDetail } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 type Props = {
   video: VideoDetail
-  onJump: (version: number, at: number) => void
+  onJump: (message: ChatMessage) => void
   onSent: () => void
-}
-
-function TimeChip({ version, at, end, onClick, className }: { version: number; at: number; end?: number | null; onClick?: () => void; className?: string }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn("inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-700 tabular-nums hover:bg-amber-500/25 dark:text-amber-300", className)}
-    >
-      <MapPin className="size-3" />
-      {vname(version)} · {fmtSpan(at, end)}
-    </button>
-  )
 }
 
 /** A word for the dictionary or a line for the taste profile, answered with yes or no. */
@@ -120,7 +107,7 @@ export function VideoChat({ video, onJump, onSent }: Props) {
         <ChatContainerContent className="gap-4 p-4">
           {!video.messages.length && (
             <p className="text-sm text-muted-foreground">
-              Здесь переписка с монтажёром. Правки к конкретной секунде оставляйте кнопкой «Комментарий» под видео: они появятся точками на таймлайне.
+              Оставьте общее пожелание здесь или выберите «Область» под видео, чтобы отметить деталь кадра.
             </p>
           )}
           {video.messages.map((m, index) => {
@@ -140,7 +127,15 @@ export function VideoChat({ video, onJump, onSent }: Props) {
                 {mine ? (
                   <div className="max-w-[90%] rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-sm text-primary-foreground">
                     {m.ref_version != null && m.at_seconds != null && (
-                      <TimeChip version={m.ref_version} at={m.at_seconds} end={m.end_seconds} onClick={() => onJump(m.ref_version!, m.at_seconds!)} className="mb-1 bg-primary-foreground/15 text-primary-foreground hover:bg-primary-foreground/25 dark:text-primary-foreground" />
+                      <button
+                        type="button"
+                        onClick={() => onJump(m)}
+                        title="Вернуться к кадру"
+                        className="mb-1 inline-flex items-center gap-1 rounded-md bg-primary-foreground/15 px-1.5 py-0.5 text-xs font-medium tabular-nums hover:bg-primary-foreground/25"
+                      >
+                        {m.region ? <><Scan className="size-3" /> Область · </> : <MapPin className="size-3" />}
+                        {vname(m.ref_version)} · {m.end_seconds == null ? fmtFrame(m.at_seconds) : fmtSpan(m.at_seconds, m.end_seconds)}
+                      </button>
                     )}
                     <div className="whitespace-pre-wrap break-words">{m.body}</div>
                     <CommentFiles videoId={video.id} names={m.attachments ?? []} className="mt-1.5 [&>span]:border-primary-foreground/20 [&>span]:bg-primary-foreground/10 [&>span]:text-primary-foreground" />

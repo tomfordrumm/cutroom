@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { isVisual, visualScope } from "./visual-revision.js";
 import { agentStatus, AGENT_LABELS } from "./agent.js";
-import { versionName } from "./config.js";
+import { videoDir, versionName } from "./config.js";
 import { activeJob, addMessage, db, enqueueJob, getSetting, getVideo, resumeJob, updateVideo } from "./db.js";
 import { assetsDir } from "./library.js";
 import { listSources } from "./sources.js";
@@ -24,10 +24,13 @@ export async function commentPin(videoId, refVersion, atSeconds, endSeconds = nu
   const clamp = (t) => Math.min(Math.max(Number(t), 0), timeline.duration);
   const at = clamp(atSeconds);
   const end = endSeconds != null && Number.isFinite(Number(endSeconds)) && clamp(endSeconds) - at >= 0.1 ? clamp(endSeconds) : null;
+  // At a splice the frame on screen belongs to the incoming piece, while
+  // the end of a range still points to the outgoing piece.
+  const incoming = timeline.segments.find((s) => s.programStart === at);
   return {
     refVersion: Number(refVersion),
     atSeconds: at,
-    sourceSeconds: programToSource(timeline.segments, at),
+    sourceSeconds: incoming?.sourceStart ?? programToSource(timeline.segments, at),
     endSeconds: end,
     sourceEndSeconds: end == null ? null : programToSource(timeline.segments, end),
     context: wordsAround(timeline, at, 2.5, end) || null,
@@ -38,11 +41,24 @@ export async function commentPin(videoId, refVersion, atSeconds, endSeconds = nu
  * The author's comment for the next edit. `attachments` are file names already
  * in the video's materials; `safeName` cleans each one first.
  */
-export async function addComment(videoId, { body, refVersion = null, atSeconds = null, endSeconds = null, attachments = [] }, safeName = (name) => name) {
+export async function addComment(videoId, { body, refVersion = null, atSeconds = null, endSeconds = null, region = null, attachments = [] }, safeName = (name) => name) {
   const text = String(body ?? "").trim();
   if (!text) throw new ActionError(400, "Пустое сообщение");
   const pinned = refVersion != null && atSeconds != null && Number.isFinite(Number(atSeconds));
+  if (region != null && (!Number.isSafeInteger(refVersion) || refVersion < 1 || !Number.isFinite(atSeconds) || atSeconds < 0 || endSeconds != null)) {
+    throw new ActionError(400, "Выберите один кадр версии для выделения области");
+  }
   const pin = pinned ? await commentPin(videoId, refVersion, atSeconds, endSeconds) : {};
+  if (region != null) {
+    const { x, y, width, height } = region;
+    if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        x + width > 1 || y + height > 1 || pin.atSeconds !== atSeconds) {
+      throw new ActionError(400, "Проверьте границы области и время кадра");
+    }
+    const preview = path.join(videoDir(videoId), "versions", versionName(refVersion), "out", "preview.mp4");
+    if (!await stat(preview).then((file) => file.isFile(), () => false)) throw new ActionError(400, "У версии нет превью");
+    pin.region = { x, y, width, height };
+  }
   if (isVisual([{ body: text }])) {
     try {
       await visualScope(getVideo(videoId), [{ body: text, at: pinned ? {

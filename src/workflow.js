@@ -23,6 +23,8 @@ export function workflowProblems(props, options) {
       !Number.isInteger(lead) || lead < 0 || lead > rows.length))
     errors.push("lead: номер ряда compose с 1 или 0 для равноправного сравнения");
   const { sources, highlights, portrait, workflowStyle, names, exclude } = props;
+  if (props.lift !== undefined && (typeof props.lift !== "boolean" || step !== "send" || !["realistic","tech"].includes(workflowStyle)))
+    errors.push("lift: true или false только для send в realistic или tech");
   const styleError = workflowStyleError(workflowStyle);
   if (styleError) errors.push(styleError);
   if (names !== undefined) {

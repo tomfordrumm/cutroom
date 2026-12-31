@@ -71,7 +71,9 @@ export function compileVisual(scope, plan) {
     graphics.overlays = graphics.overlays.flatMap(o => o === original ? parts : remove.includes(o.id) ? [] : [o]);
     scene.text = [...new Set(parts.flatMap(({props:p}) =>
       [p.title, ...(p.items ?? []), p.body, p.text, p.button, ...(p.sources ?? []), ...(p.names ?? []), ...compositionText(p)]).filter(Boolean))];
-    for (const k of ["show","adds","carry","reading","before","action","result","device"]) {
+    // The replacement can put the old click in a different step.
+    delete scene.actionAt;
+    for (const k of ["show","adds","carry","reading","before","action","actionAt","result","device"]) {
       if (patch[k] !== undefined) scene[k] = patch[k];
     }
     if (!filled(patch.show)) fail(id + ": опиши show");

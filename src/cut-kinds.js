@@ -7,6 +7,7 @@ export const CUT_TRANSITIONS = Object.freeze({
   flash: 0.3, glitch: 0.35, dissolve: 0.4, whip: 0.4, chromaSlide: 0.45, wipe: 0.5, zoomBlur: 0.5, focusPull: 0.5,
   lensZoom: 0.6, pageTurn: 0.55, pushThrough: 0.6, pixelate: 0.65, dots: 0.65, clockWipe: 0.65, cardFlip: 0.65,
   liquid: 0.8, blinds: 0.75, lightLeak: 0.75, pixelSort: 0.85, iris: 1, paperTear: 1, hyperspace: 1.3,
+  trackCut: 0.4, tapReveal: 0.5,
   // WebGL shaders over the two frames (gfx/src/library/shader-cuts.ts).
   datamosh: 0.5, morph: 0.7, shatter: 0.8, swirl: 0.8, ripple: 0.9, tiles: 1, dust: 1, burn: 1,
 });

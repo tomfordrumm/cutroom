@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { config } from "../src/config.js";
 import { currentReview } from "../src/review-key.js";
 import { inspectScene, selectScenes } from "../src/scene-review.js";
 import { stageUsage } from "../src/stage-usage.js";
@@ -74,4 +75,42 @@ test("usage deduplicates blocks, splits retries, keeps CLI totals and no prompt 
   assert.equal(runs[2].phases.turn.input, 2);
   assert.equal(runs[2].total.outputTokens, 3);
   assert.ok(!JSON.stringify(runs).includes("request.json"));
+});
+
+test("first import during review leaves the key stable but changing the Python helper invalidates it", async t => {
+  const dir = await folder(t);
+  const root = await folder(t);
+  const original = config.root;
+  t.after(() => { config.root = original; });
+  config.root = root;
+  const tools = path.join(root, "tools");
+  await mkdir(tools);
+  const helper = path.join(tools, "eyes.py");
+  await writeFile(helper, "first");
+  const prior = await currentReview(dir, size, null, async () => {
+    await mkdir(path.join(tools, "__pycache__"));
+    await writeFile(path.join(tools, "__pycache__", "eyes.cpython-311.pyc"), "generated");
+    return { status: "pass" };
+  });
+  assert.equal(await currentReview(dir, size, prior, assert.fail), prior);
+  await assert.rejects(currentReview(dir, size, null, async () => {
+    await writeFile(helper, "changed");
+    return { status: "pass" };
+  }), /изменились входные файлы/);
+});
+
+test("large media are checked by bytes, even after an identical rewrite or same-size replacement", async t => {
+  const dir = await folder(t);
+  await mkdir(path.join(dir, "out"));
+  const file = path.join(dir, "out", "cut.mp4");
+  const clip = Buffer.alloc(2500000, 1);
+  await writeFile(file, clip);
+  const review = await currentReview(dir, size, null, async () => {
+    await writeFile(file, clip);
+    return { status: "pass" };
+  });
+  assert.equal(await currentReview(dir, size, review, assert.fail), review);
+  clip[1524712] = 2;
+  await writeFile(file, clip);
+  assert.equal((await currentReview(dir, size, review, async () => ({ status: "fail" }))).status, "fail");
 });

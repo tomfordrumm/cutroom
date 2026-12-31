@@ -65,13 +65,24 @@ ENV HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1 HYPERFRAMES_NO_UPDATE_CHECK=1 HYPE
 # Face detection for graphics layout: OpenCV with the YuNet model (MIT, opencv_zoo).
 ARG OPENCV_VERSION=4.10.0.84
 ARG NUMPY_VERSION=2.1.3
+ARG ONNXRUNTIME_VERSION=1.23.2
 ARG YUNET_SHA256=8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
 RUN python3 -m venv /opt/cutroom/py \
- && /opt/cutroom/py/bin/pip install --no-cache-dir numpy==${NUMPY_VERSION} opencv-python-headless==${OPENCV_VERSION} \
+ && /opt/cutroom/py/bin/pip install --no-cache-dir numpy==${NUMPY_VERSION} opencv-python-headless==${OPENCV_VERSION} onnxruntime==${ONNXRUNTIME_VERSION} \
  && mkdir -p /opt/cutroom/models \
  && curl -fsSL -o /opt/cutroom/models/face_detection_yunet_2023mar.onnx \
       https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \
  && echo "${YUNET_SHA256}  /opt/cutroom/models/face_detection_yunet_2023mar.onnx" | sha256sum -c -
+
+# Offline portrait matting. The ONNX conversion and original model are Apache 2.0.
+ARG MODNET_REV=fa2fa546052fba4c08921230a26cc69a333fca12
+ARG MODNET_SHA256=25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6
+RUN curl -fsSL --retry 3 -o /opt/cutroom/models/modnet.onnx \
+      "https://huggingface.co/Xenova/modnet/resolve/${MODNET_REV}/onnx/model_fp16.onnx" \
+ && echo "${MODNET_SHA256}  /opt/cutroom/models/modnet.onnx" | sha256sum -c - \
+ && cp /usr/share/common-licenses/Apache-2.0 /opt/cutroom/models/MODNet.LICENSE \
+ && printf '%s\n' 'MODNet by Zhanghan Ke et al. https://github.com/ZHKKKe/MODNet' \
+      'ONNX conversion https://huggingface.co/Xenova/modnet' > /opt/cutroom/models/MODNet.NOTICE
 
 WORKDIR /opt/cutroom
 COPY --from=deps /opt/cutroom/node_modules ./node_modules

@@ -1,4 +1,5 @@
 import React from "react"
+import { SendLift } from "./SendLift"
 import { ramp, disclosure, type WorkflowAction as Action, type Trail } from "../workflowMotion"
 import { blue, center, ice, label, serif, shadow, type Direction } from "./Stage"
 import { Highlight, Pointer, ToolSymbol } from "./Objects"
@@ -274,7 +275,9 @@ export function Conversation({ style, data, progress: p, context }: RecordProps)
               />
             </div>
           </article>
-          {answer && (
+          {send && data.lift ? (
+            <SendLift data={data} progress={p} typed={context?.previous?.step !== "reply"} />
+          ) : answer && (
             <div
               style={{ opacity: response, transform: "translateY(" + ((1 - response) * 46 - 10 * sent) + "px)" }}
             >

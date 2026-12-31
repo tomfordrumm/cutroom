@@ -25,7 +25,7 @@ export async function stageUsage(file) {
       bucket.input += usage?.input_tokens ?? 0;
     }
   }
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  const lines = createInterface({ input: createReadStream(file, { highWaterMark: 512 * 1024 }), crlfDelay: Infinity });
   for await (const line of lines) {
     const header = /^=== \S+ (claude|codex)\b/.exec(line);
     if (header) {
@@ -38,6 +38,11 @@ export async function stageUsage(file) {
       continue;
     }
     if (!run || !line.startsWith("{")) continue;
+    // Tool output can contain entire transcripts, rendered frames or repeated
+    // file bodies. Only decode events needed for counts and phase attribution.
+    // Unknown key order / escaped types still go through the JSON parser.
+    const type = /^\{\s*"type"\s*:\s*"([a-z_.]+)"/.exec(line)?.[1];
+    if (type && (run.agent === "codex" ? type !== "turn.completed" : type !== "assistant" && type !== "result")) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
     collector.add(e);

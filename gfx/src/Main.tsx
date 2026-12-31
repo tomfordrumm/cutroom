@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react"
 import { AbsoluteFill, Audio, continueRender, delayRender, OffthreadVideo, Sequence, useCurrentFrame } from "remotion"
 import { AudioTracks } from "./components/AudioTracks"
 import { workflowTrails, type Trail } from "./components/workflowMotion"
+import { ClickCue, WordShift, FocusSlot, DualGauge, OrbitCards, MatteDepth, type DepthProps } from "./library"
 import { BUILTIN } from "./components/builtin"
+import { captionWindow, visibleWords } from "./captionWindow"
 import { Captions } from "./components/Captions"
 import { PiecesVideo } from "./components/Pieces"
 import { ThemeContext } from "./kit"
@@ -15,9 +17,12 @@ import { DEFAULT_THEME, type Box, type CaptionsSettings, type Framing, type Main
 // Agent-written components: custom/<Name>.tsx with a default export.
 declare const require: { context: (dir: string, deep: boolean, pattern: RegExp) => { keys: () => string[]; (key: string): { default: React.ComponentType<OverlayProps> } } }
 const customContext = require.context("./custom", false, /\.tsx$/)
-const CUSTOM: Record<string, React.ComponentType<OverlayProps>> = Object.fromEntries(
-  customContext.keys().map((key) => [key.replace(/^\.\//, "").replace(/\.tsx$/, ""), customContext(key).default]),
-)
+const CUSTOM: Record<string, React.ComponentType<OverlayProps>> = {
+  ClickCue, WordShift, FocusSlot, DualGauge, OrbitCards,
+  ...Object.fromEntries(
+    customContext.keys().map((key) => [key.replace(/^\.\//, "").replace(/\.tsx$/, ""), customContext(key).default]),
+  ),
+}
 
 export const defaultProps: MainProps = {
   videoUrl: null,
@@ -83,6 +88,8 @@ function captionsBox(settings: CaptionsSettings, p: MainProps, u: number): Box {
 }
 
 function OverlayView({ overlay, trail, ...rest }: { overlay: PlacedOverlay; trail?: Trail } & Omit<OverlayProps, "props">) {
+  if (overlay.type === "video" && overlay.props.matte && (overlay.props.depth === "flyby" || overlay.props.depth === "headline"))
+    return <MatteDepth {...overlay.props as DepthProps} />
   const replaced = PACK.replaces[overlay.type]
   const Component = overlay.type === "custom"
     ? CUSTOM[overlay.component ?? ""]
@@ -137,7 +144,8 @@ export function Main(p: MainProps) {
   // Pieces scale themselves (a transition then blends two framings); the joined video is scaled here.
   const shot = p.video ? WIDE : framingAt(frame, framing)
   const { scale, originX, originY } = zoomAt(frame, zooms)
-  const captionsHidden = layers.some((o) => o.props.hideCaptions === true && frame >= o.from && frame < o.to)
+  const { hidden: captionsHidden, from, to } = captionWindow(layers, frame)
+  const captionWords = useMemo(() => visibleWords(p.words, from, to, p.fps), [p.words, from, to, p.fps])
   // Captions over a light card switch style; over a full-frame clip or photo they stay as over video unless props.backdrop says otherwise.
   const backdrop = layers.some((o) => isFullFrame(o) && frame >= o.from && frame < o.to
     && (o.props.backdrop === "graphic" || (o.props.backdrop !== "video" && !(o.type === "workflow" && o.props.workflowStyle === "tech") && o.type !== "image" && o.type !== "video"))) ? "graphic" : "video"
@@ -173,7 +181,7 @@ export function Main(p: MainProps) {
         {!isolate && p.video && p.audioUrl ? <Audio src={p.audioUrl} /> : null}
         {!isolate && p.audio?.length ? <AudioTracks tracks={p.audio} words={p.words} fps={p.fps} duck={p.musicDuck ?? null} /> : null}
         {captions && captionArea && (!isolate || isolate.layer === "captions") && (
-          <CaptionsComponent words={p.words} settings={captions} theme={theme} u={u} width={p.width} height={p.height} hidden={captionsHidden} box={captionArea} backdrop={backdrop} />
+          <CaptionsComponent words={captionWords} settings={captions} theme={theme} u={u} width={p.width} height={p.height} hidden={captionsHidden} box={captionArea} backdrop={backdrop} />
         )}
       </AbsoluteFill>
       </ThemeContext.Provider>

@@ -6,7 +6,11 @@
 //   graphics.placed.json overlays on program time (for the UI timeline)
 import { reviewPictureChoices } from "./illustration-choice.js";
 import { workflowProblems, workflowStyleError } from "./workflow.js";
+import { actionFrames } from "./action-frames.js";
 import { selectScenes } from "./scene-review.js";
+import { libraryNames, checkLibrary } from "./library-choice.js";
+import { orbitFace, orbitStage } from "../gfx/src/library/OrbitCards-model.js";
+import { checkMatte, checkMatteRange, inspectOrbitMatte } from "./matte-overlay.js";
 import { inspectPresenter, markPresenters, presenterFrames } from "./presenter.js";
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
@@ -20,10 +24,11 @@ import { promisify } from "node:util";
 import { config } from "./config.js";
 import { zoomFor, cameraPlan, readEyes, planPushes } from "./camera.js";
 import { CUT_ROLES, CUT_TRANSITIONS, cutWarnings, isCutKind, PUNCH, PUNCH_LIMITS, punchFraming, punchWarnings } from "./cut-kinds.js";
-import { exists, readJson, writeJson } from "./cut.js";
+import { exists, loadVersion, readJson, writeJson } from "./cut.js";
+import { captionWords } from "./caption-words.js";
 import { facesOnProgram } from "./faces.js";
 import { versionPack } from "./packs.js";
-import { CAPTIONS_DEFAULTS, validateCaptions, validateTheme } from "./theme.js";
+import { CAPTIONS_DEFAULTS, validateCaptions, validateTheme, videoWordAccent } from "./theme.js";
 import { MEDIA_MIME, resolveRef, versionVideoId } from "./library.js";
 import { mediaAtSize } from "./media-copy.js";
 import { measureTracks, trackGains } from "./sound.js";
@@ -67,7 +72,9 @@ export function renderLimits({ env = process.env, totalMem = os.totalmem(), cpus
   const concurrency = Math.min(cpus, number("CUTROOM_RENDER_CONCURRENCY") ?? Math.max(1, Math.min(4, Math.floor(cpus / 2), tabs)));
   return { concurrency, offthreadVideoCacheSizeInBytes: cacheMb * 1024 ** 2 };
 }
-const { concurrency: _tabs, ...COMPOSITOR } = renderLimits();
+// Video seeks can exceed the browser default when several editors render at once.
+// This limit is per frame and applies to review stills as well as the final video.
+const { concurrency: _tabs, ...COMPOSITOR } = { ...renderLimits(), timeoutInMilliseconds: 90000 };
 void _tabs;
 /** Tabs for one render, by the queue setting as it is now. */
 async function renderTabs() {
@@ -177,7 +184,8 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
     if (ids.has(id)) problems.push(`${where}: id ${id} повторяется.`);
     ids.add(id);
     if (!OVERLAY_TYPES.includes(o?.type)) { problems.push(`${where}: type должен быть одним из ${OVERLAY_TYPES.join(", ")}.`); return; }
-    if (o.type === "custom" && !custom.includes(o.component)) {
+    const library = o.type === "custom" && !custom.includes(o.component) && libraryNames.includes(o.component);
+    if (o.type === "custom" && !library && !custom.includes(o.component)) {
       problems.push(`${where}: нет custom/${o.component ?? "?"}.tsx (есть: ${custom.join(", ") || "ничего"}).`);
       return;
     }
@@ -191,7 +199,22 @@ export function validateGraphics(raw, { duration, custom = [], pack = null, medi
       return;
     }
     if (o.props !== undefined && (typeof o.props !== "object" || Array.isArray(o.props))) { problems.push(`${where}: props должен быть объектом.`); return; }
+    if (library) {
+      try { checkLibrary(o.component, o.props ?? {}, Math.min(end, duration)-start); }
+      catch (err) { problems.push(where + ": " + err.message); return; }
+      if (o.component === "OrbitCards") {
+        if (captions && captions.position !== "bottom") {
+          problems.push(where + ": OrbitCards нужны нижние титры (position: bottom).");
+          return;
+        }
+        if (!checkFile(o.props.file, ["video"], where + " OrbitCards (повтори cutroom matte " + start + " " + end + ")", problems, media)) return;
+        o = { ...o, props: { ...o.props, backdrop: "video" } };
+      }
+      if (o.component !== "ClickCue") o = {...o,props:{...o.props,fullFrame:true}};
+    }
     if (o.type === "workflow") {
+      if (/\{(?:title|body|text|button|(?:item|source|name)[1-4])\}/.test(JSON.stringify(o.props ?? {})))
+        problems.push(where + ": заполни пустые поля шаблона из recipes.json материалом текущего ролика.");
       // Materialize the default without touching the saved plan or other overlay types.
       if (raw.workflowStyle !== undefined && o.props?.workflowStyle === undefined)
         o = { ...o, props: { ...o.props, workflowStyle: raw.workflowStyle } };
@@ -363,12 +386,13 @@ const label = (o) => String(o.type === "action"
   ? [nodeLabel(o.props.subject), o.props.action, nodeLabel(o.props.object), nodeLabel(o.props.result)].filter(Boolean).join(" → ")
   : o.type === "chat" ? `${o.props.app ?? "чат"}: ${(o.props.messages ?? []).map((m) => m.text).join(" / ")}`
   : o.type === "sticker" ? `${o.props.id ?? o.props.file}${o.props.caption ? `: ${o.props.caption}` : ""}`
+  : o.type === "custom" && o.component === "OrbitCards" && o.props.matte ? o.props.items[o.props.selected] + " → " + o.props.result
   : o.props.text ?? o.props.title ?? o.props.value ?? (o.props.file ? path.basename(String(o.props.file)) : null) ?? o.component ?? o.type).slice(0, 60);
 
 /** Files a graphics.json uses (references), for freezing into the version. */
 export function graphicsMediaRefs(graphics) {
   return [
-    ...graphics.overlays.filter((o) => o.type === "image" || o.type === "video" || (o.type === "sticker" && o.props.file)).map((o) => o.props.file),
+    ...graphics.overlays.filter((o) => o.type === "image" || o.type === "video" || (o.type === "custom" && o.component === "OrbitCards" && o.props.matte) || (o.type === "sticker" && o.props.file)).map((o) => o.props.file),
     ...graphics.overlays.flatMap((o) => (o.type === "custom" || o.type === "pack") && o.props?.files ? Object.values(o.props.files) : []),
     ...(graphics.audio ?? []).map((a) => a.file),
   ].filter((ref, i, all) => all.indexOf(ref) === i);
@@ -525,10 +549,24 @@ export async function prepareGraphics(dir, duration) {
   if (!raw) return null;
   const pack = await versionPack(dir);
   const media = { videoId: await versionVideoId(dir), versionDir: dir };
-  const graphics = validateGraphics(raw, { duration, custom: await customComponents(dir), pack, media });
+  const custom = await customComponents(dir);
+  const graphics = validateGraphics(raw, { duration, custom, pack, media });
+  if (graphics.captions?.style === "plain" && await exists(path.join(dir, "reference", "motion.json"))) {
+    const accent = videoWordAccent(graphics.theme.accent ?? pack?.theme?.accent);
+    if (accent) graphics.captions.videoAccent = accent;
+  }
   const timeline = await readJson(path.join(dir, "timeline.json"));
   const fps = timelineFps(timeline);
+  const isOrbit = o => o.type === "custom" && o.component === "OrbitCards" && !custom.includes(o.component);
+  for (const o of graphics.overlays) {
+    if (isOrbit(o)) checkMatteRange(o, timeline);
+    else checkMatte(o, timeline);
+  }
   const { overlays, audio, warnings: placing } = placeGraphics(graphics, timeline, fps);
+  for (const o of overlays) {
+    if (o.type === "custom" && !custom.includes(o.component) && libraryNames.includes(o.component))
+      checkLibrary(o.component, o.props, (o.to - o.from) / fps);
+  }
   const pictureIssues = reviewPictureChoices(overlays, fps);
   const { joins, warnings: joining } = placeCuts(graphics.cuts, timeline.segments);
   // A full-frame graphic over any part of a transition hides it: scenes often start or end right at a join.
@@ -553,6 +591,13 @@ export async function prepareGraphics(dir, duration) {
   if (unavailable) camera.warnings.push(`Проверка глаз пропущена (${unavailable}).`);
   warnings.push(...camera.warnings);
   const mediaFiles = Object.fromEntries(graphicsMediaRefs(graphics).map((ref) => [ref, resolveRef(ref, media).file]));
+  for (const o of overlays.filter(isOrbit)) {
+    const { width, height } = await inspectOrbitMatte(mediaFiles[o.props.file], o.props.matte);
+    const face = orbitFace(faces, o.from, o.to, fps, width, height);
+    if (!face) warnings.push(o.id + ": лицо не найдено. Проверь боковой проход и подбородок вручную.");
+    const bottom = height - safeArea(width, height).bottom - (graphics.captions ? 170 * width / 1080 : 0);
+    orbitStage(width, height, bottom, face);
+  }
   const levels = await audioLevels(dir, audio, mediaFiles);
   await writeJson(path.join(dir, "graphics.placed.json"), {
     fps,
@@ -565,7 +610,11 @@ export async function prepareGraphics(dir, duration) {
     cuts: joins.map(({ at, kind, role, seconds, programAt }) => ({ at, kind, role, seconds, start: programAt })),
     framing, camera,
   });
-  return { graphics, timeline, fps, overlays, audio, joins, framing, camera, warnings, pictureIssues, faces, pack, mediaFiles, sound: levels };
+  // Use only the dictionary frozen into this version. Old standalone
+  // exports may have the local packet but no analysis directory.
+  const transcript = graphics.captions ? await loadVersion(dir).then(v=>v.packet.transcript)
+    .catch(()=>readJson(path.join(dir,"review.json")).then(p=>p.transcript).catch(()=>null)) : null;
+  return { graphics, timeline, captionWords:captionWords(transcript,timeline), fps, overlays, audio, joins, framing, camera, warnings, pictureIssues, faces, pack, mediaFiles, sound: levels };
 }
 
 /**
@@ -611,7 +660,7 @@ function inputProps(prepared, { videoUrl, video = null, audioUrl = null, mediaUr
     durationInFrames: Math.max(1, Math.round(timeline.duration * fps)),
     theme: graphics.theme,
     captions: graphics.captions,
-    words: timeline.words.map(({ start, end, text }) => ({ start, end, text })),
+    words: prepared.captionWords,
     overlays: overlays.map(({ id, type, component, from, to, props }) => ({ id, type, component, from, to, props: overlayProps(type, props, mediaUrls) })),
     faces: faces.map(({ t, box }) => ({ t, box })),
     // Close pieces after punch cuts, in composition frames like the pieces.
@@ -759,7 +808,7 @@ export const CARRY_SCORE = 0.4;
 
 /** Boundaries between back-to-back full-frame scenes that read as a slide change. */
 export function weakTransitions(transitions) {
-  return (transitions ?? []).filter((t) => t.carry !== null && t.carry !== undefined && t.carry < CARRY_SCORE)
+  return (transitions ?? []).filter((t) => t.carry !== null && t.carry !== undefined && t.carry < CARRY_SCORE && !Number.isFinite(t.referenceCut))
     .map((t) => `${t.from} → ${t.to}: стык как смена слайда — от прежнего кадра остаётся ${Math.round(t.carry * 100)}% (нужно от ${Math.round(CARRY_SCORE * 100)}%). Кадры: frames/review/carry-${t.from}-a.png и -b.png. Пусть предмет переживёт границу: morph, zoomThrough, iris или тот же предмет меняет состояние на глазах; первые кадры следующей сцены рисуют конец прошлой. Или верни автора в кадр между ними.`);
 }
 
@@ -776,7 +825,8 @@ async function sceneRanges(dir, prepared) {
     if (to - from < 3) continue;
     const ids = Array.isArray(scene.overlays) ? scene.overlays : [];
     const full = prepared.overlays.some((o) => ids.includes(o.id) && isFullFrame(o, prepared.pack));
-    result.push({ id: String(scene.id ?? `s${result.length + 1}`), from, to, programStart: range.start, programEnd: range.end, full });
+    result.push({ id: String(scene.id ?? `s${result.length + 1}`), from, to, programStart: range.start, programEnd: range.end, full,
+      samples:actionFrames(scene, from, to, prepared) });
   }
   return result.sort((a, b) => a.from - b.from);
 }
@@ -784,10 +834,16 @@ async function sceneRanges(dir, prepared) {
 const area = (b) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 const intersect = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
 
-async function measure(files) {
+export async function measureLayers(files, faces) {
   if (!files.length) return [];
-  const { stdout } = await promisify(execFile)(PYTHON, [VISION, "bbox", ...files], { maxBuffer: 8 * 1024 * 1024 });
-  return JSON.parse(stdout).map((item) => item?.box ?? null);
+  const regions = faces.map(face => face?.map(Math.round) ?? null);
+  const { stdout } = await promisify(execFile)(PYTHON, [VISION, "bbox", "--faces", JSON.stringify(regions), ...files], { maxBuffer: 8 * 1024 * 1024 });
+  return JSON.parse(stdout).map((item, i) => {
+    const box = item?.box ?? null, face = faces[i];
+    // A measured zero is significant: separate elements can straddle the face.
+    const covered = item?.faceCoverage ?? (box && face ? area(intersect(box, face)) / Math.max(1, area(face)) : null);
+    return { box, face, covered };
+  });
 }
 
 const presenterGroups = (plan) => [plan.samples, ...plan.joins.map((j) => j.frames)];
@@ -857,9 +913,9 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
       return { frame, layer, captions: captioned ? shoot(frame, `${base}-captions.png`, { layer: "captions" }) : null };
     }) };
   });
-  // Scenes in motion: start, middle and end of each, a row per scene.
-  scenes.forEach((scene, i) => [0.12, 0.5, 0.9].forEach((share, j) =>
-    shoot(scene.from + Math.round((scene.to - scene.from) * share), path.join(work, `scene-${String(i * 3 + j + 1).padStart(3, "0")}.png`))));
+  // One row per scene, either an overview or the states around an action.
+  scenes.forEach((scene, i) => scene.samples.frames.forEach((frame, j) =>
+    shoot(frame, path.join(work, `scene-${String(i * 3 + j + 1).padStart(3, "0")}.png`))));
   // What survives each back-to-back boundary between full-frame scenes.
   const pairs = [];
   for (let i = 0; i + 1 < scenes.length; i++) {
@@ -868,17 +924,21 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
     const before = path.join(work, `carry-${a.id}-a.png`), after = path.join(work, `carry-${a.id}-b.png`);
     shoot(a.to - 3, before);
     shoot(b.from + 3, after);
-    pairs.push({ from: a.id, to: b.id, files: [before, after] });
+    pairs.push({ from: a.id, to: b.id, at: b.programStart, files: [before, after] });
   }
   onProgress(`Рисую кадры для проверки: ${shots.length}`);
   const insetsOf = await renderShots(dir, prepared, size, shots, { onProgress });
   onProgress("Проверяю раскладку");
   const layers = shots.flatMap(({ isolate }, i) => (isolate ? [i] : []));
-  const [boxes, carried] = await Promise.all([
-    measure(layers.map((i) => shots[i].output)),
-    pairs.length ? promisify(execFile)(PYTHON, [VISION, "carry", ...pairs.flatMap((p) => p.files)], { maxBuffer: 8 * 1024 * 1024 }) : null,
+  const folder = path.join(dir, "reference");
+  const referenceArgs = pairs.length && await exists(path.join(folder, "geometry.json"))
+    ? ["--reference", JSON.stringify({ folder, positions: pairs.map(p => p.at / prepared.timeline.duration) })] : [];
+  const [measurements, carried] = await Promise.all([
+    measureLayers(layers.map(i => shots[i].output),
+      layers.map(i => shots[i].isolate.layer === "overlay" ? faceBox(prepared, shots[i].frame, size) : null)),
+    pairs.length ? promisify(execFile)(PYTHON, [VISION, "carry", ...referenceArgs, ...pairs.flatMap((p) => p.files)], { maxBuffer: 8 * 1024 * 1024 }) : null,
   ]);
-  const boxOf = new Map(layers.map((i, k) => [i, boxes[k]]));
+  const measured = new Map(layers.map((i, k) => [i, measurements[k]]));
 
   const entries = plans.map(({ o }) => ({ id: o.id, type: o.type, component: o.component ?? null, samples: [] }));
   await Promise.all(plans.map(({ o, presenter }, i) => (presenter ? checkPresenter(o, presenter, prepared, work, entries[i]) : null)));
@@ -886,8 +946,8 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
     const entry = entries[i];
     for (const { frame, layer, captions: captionsShot } of samples) {
       const insets = insetsOf[layer];
-      const box = boxOf.get(layer), captions = captionsShot === null ? undefined : boxOf.get(captionsShot);
-      const face = faceBox(prepared, frame, size);
+      const { box, face, covered } = measured.get(layer);
+      const captions = measured.get(captionsShot)?.box;
       const problems = [];
       let status = "pass";
       const fail = (text) => { problems.push(text); status = "fail"; };
@@ -903,7 +963,6 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
         const underFull = prepared.overlays.some((x) => x !== o && isFullFrame(x, prepared.pack) && frame >= x.from && frame < x.to);
         if (underFull) { /* a full-frame graphic hides the presenter here */ }
         else if (face) {
-          const covered = area(intersect(box, face)) / Math.max(1, area(face));
           if (covered > 0.04) fail(`закрывает лицо на ${Math.round(covered * 100)}%`);
         } else if (prepared.faces.length) warn("лицо в этот момент не найдено — проверь кадр глазами");
         if (captions && area(intersect(box, [captions[0] - 8 * u, captions[1] - 8 * u, captions[2] + 8 * u, captions[3] + 8 * u])) > 0) fail("наезжает на субтитры");
@@ -921,10 +980,12 @@ export async function reviewGraphics(dir, { duration, size, sceneId = null, expa
     entry.still = still;
     report.overlays.push(entry);
   }
-  report.scenes = scenes.map(({ id, programStart, programEnd }) => ({ id, start: programStart, end: programEnd }));
+  report.scenes = scenes.map(({ id, programStart, programEnd, samples }) => ({ id, start: programStart, end: programEnd, samples }));
   if (carried) {
-    const scores = JSON.parse(carried.stdout);
-    report.transitions = pairs.map((p, i) => ({ from: p.from, to: p.to, carry: scores[i] }));
+    const data = JSON.parse(carried.stdout);
+    const scores = data.scores ?? data;
+    report.transitions = pairs.map((p, i) => ({ from: p.from, to: p.to, carry: scores[i],
+      ...(Number.isFinite(data.matches?.[i]) && scores[i] < CARRY_SCORE ? { referenceCut: data.matches[i] } : {}) }));
   }
 
   if (report.overlays.length) {

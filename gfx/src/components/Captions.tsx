@@ -5,25 +5,7 @@ import { interpolate, useCurrentFrame, useVideoConfig } from "remotion"
 import { clamp } from "../motion"
 import type { Box, CaptionsSettings, Theme, Word } from "../types"
 
-type Page = { words: Word[]; start: number; end: number }
-
-function paginate(words: Word[], perPage: number): Page[] {
-  const pages: Page[] = []
-  let current: Word[] = []
-  const flush = () => {
-    if (current.length) pages.push({ words: current, start: current[0].start, end: current[current.length - 1].end })
-    current = []
-  }
-  for (const word of words) {
-    const previous = current[current.length - 1]
-    const pause = previous ? word.start - previous.end : 0
-    const sentenceEnd = previous && /[.!?…]$/.test(previous.text)
-    if (current.length >= perPage || pause > 0.6 || sentenceEnd) flush()
-    current.push(word)
-  }
-  flush()
-  return pages
-}
+import { paginate } from "../captionWindow"
 
 /** What a captions component receives; a taste pack may replace the component ("replaces.captions"). */
 export type CaptionsProps = {
@@ -42,7 +24,7 @@ export type CaptionsProps = {
 
 export { paginate }
 
-export function Captions({ words, settings, theme, u, hidden, box }: CaptionsProps) {
+export function Captions({ words, settings, theme, u, hidden, box, backdrop }: CaptionsProps) {
   const frame = useCurrentFrame()
   const { fps } = useVideoConfig()
   const t = frame / fps
@@ -52,6 +34,7 @@ export function Captions({ words, settings, theme, u, hidden, box }: CaptionsPro
   if (index < 0) return null
   const page = pages[index]
   const appear = interpolate(t, [page.start - 0.05, page.start + 0.08], [0, 1], clamp)
+  const wordColor = backdrop === "video" ? settings.videoAccent ?? theme.accent : theme.accent
   const pill = settings.style === "pill"
   return (
     <div
@@ -86,7 +69,7 @@ export function Captions({ words, settings, theme, u, hidden, box }: CaptionsPro
               padding: pill ? `${4 * u}px ${16 * u}px` : 0,
               borderRadius: 999,
               background: pill && active ? theme.accent : "transparent",
-              color: active ? (pill ? theme.accentForeground : theme.accent) : "#ffffff",
+              color: active ? (pill ? theme.accentForeground : wordColor) : "#ffffff",
               transform: active ? `scale(${1 + 0.06 * pop})` : "none",
               WebkitTextStroke: active && pill ? "0px" : `${8 * u}px rgba(0,0,0,0.85)`,
               paintOrder: "stroke fill",

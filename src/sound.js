@@ -5,6 +5,7 @@
 //   2. Every music and effect file of a version is measured too, so the
 //      agent's `volume` means the same for a quiet click and a loud stinger:
 //      1 = the author's level relative to the voice, below 1 quieter.
+//      Very short accents also get a peak ceiling before mixing.
 //   3. After rendering, the whole mix gets one gain (target − voice) and a
 //      peak limiter, so the voice lands on the target and nothing clips.
 //
@@ -33,6 +34,10 @@ export const SOUND_LIMITS = {
 // The limiter's ceiling (dBFS) and the most a track may be boosted.
 const CEILING_DB = -1;
 const MAX_TRACK_GAIN = 4;
+// R128 averages a short click over at least 400 ms. Leave room for the
+// transient, without driving the whole mix into the limiter on each click.
+const SFX_CREST_DB = 16;
+const SFX_PEAK_ABOVE_VOICE_DB = 6;
 
 export function normalizeSound(value = {}) {
   const result = { ...SOUND_DEFAULTS };
@@ -72,12 +77,21 @@ const round = (value, digits = 4) => Number(value.toFixed(digits));
 
 /**
  * Linear Remotion volumes for one track. `volume` and `pauseVolume` are the
- * agent's multipliers (≤ 1) of the author's level.
+ * agent's multipliers (≤ 1) of the author's level. Old cached measurements
+ * are plain LUFS numbers. New effects carry both LUFS and sample peak.
  */
 export function trackGains({ type, fileLufs, voiceLufs, settings, volume = 1, pauseVolume = 1 }) {
-  if (fileLufs == null || voiceLufs == null) return null;
-  const gain = (db, multiplier) => round(Math.min(MAX_TRACK_GAIN, dbToGain(voiceLufs + db - fileLufs) * multiplier));
-  if (type === "sfx") return { volume: gain(settings.sfxDb, volume) };
+  const lufs = fileLufs?.lufs ?? fileLufs;
+  if (!Number.isFinite(lufs) || !Number.isFinite(voiceLufs)) return null;
+  const gain = (db, multiplier) => round(Math.min(MAX_TRACK_GAIN, dbToGain(voiceLufs + db - lufs) * multiplier));
+  if (type === "sfx") {
+    let db = settings.sfxDb;
+    if (Number.isFinite(fileLufs.peak)) {
+      const maxPeak = Math.min(SFX_PEAK_ABOVE_VOICE_DB, db + SFX_CREST_DB);
+      db = Math.min(db, maxPeak - (fileLufs.peak - lufs));
+    }
+    return { volume: gain(db, volume) };
+  }
   return { volume: gain(settings.musicDb, volume), pauseVolume: gain(settings.musicPauseDb, pauseVolume) };
 }
 
@@ -89,7 +103,8 @@ export async function measureTracks(dir, files, { signal } = {}) {
   let changed = false;
   for (const [ref, { file, type }] of Object.entries(files)) {
     if (cache.files[ref] !== undefined) continue;
-    cache.files[ref] = (await measureLoudness(file, { pad: type === "sfx", signal }))?.lufs ?? null;
+    const measured = await measureLoudness(file, { pad: type === "sfx", signal });
+    cache.files[ref] = type === "sfx" ? measured : measured?.lufs ?? null;
     changed = true;
   }
   if (changed) await writeFile(cacheFile, `${JSON.stringify(cache, null, 2)}\n`);

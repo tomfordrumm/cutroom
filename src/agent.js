@@ -2,13 +2,14 @@
 // version folder. Cutroom never reads the agents' credentials; it only checks
 // whether the CLI has signed in, by the presence of its own auth file.
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createWriteStream, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { limitFromEvent, mergeLimit } from "./agent-limit.js";
 import { usageCollector } from "./agent-usage.js";
+import { editorPrompt } from "./editor-context.js";
 import { config } from "./config.js";
 import { engineEnv } from "./engines.js";
 
@@ -101,10 +102,10 @@ export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume
       "--max-budget-usd","0.15", ...chosen]];
     if (agent === "codex") return ["codex", ["exec","--json","--ephemeral","--skip-git-repo-check",
       "--sandbox","read-only","-C",cwd,"-c","model_reasoning_effort=\"low\"","-c","project_doc_max_bytes=0",
-      "-c","mcp_servers={}",...chosen,...(imageFile ? ["--image",imageFile] : []),prompt]];
+      "-c","mcp_servers={}",...chosen,...(imageFile ? ["--image",imageFile,"--"] : []),prompt]];
   }
   if (agent === "claude") {
-    const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"];
+    const args = ["-p", ...(imageFile ? ["--input-format", "stream-json"] : [prompt]), "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"];
     if (resume) args.push("--resume", resume);
     if (model) args.push("--model", model);
     if (effort) args.push("--effort", effort);
@@ -118,6 +119,8 @@ export function commandFor(agent, prompt, cwd, { model = "", effort = "", resume
       : ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", cwd, "-c", `project_doc_max_bytes=${CODEX_INSTRUCTIONS_BYTES}`];
     if (model) args.push("-m", model);
     if (effort) args.push("-c", `model_reasoning_effort="${effort}"`);
+    // --image is variadic on fresh exec. Delimit positionals explicitly.
+    if (imageFile) args.push("--image", imageFile, "--");
     return ["codex", [...args, ...(resume ? [resume] : []), prompt]];
   }
   throw new Error(`Unknown agent ${agent}`);
@@ -157,8 +160,16 @@ function describe(agent, event) {
  * sessionId is the conversation to pass as `resume` to continue it,
  * rejects on spawn failure or abort (a cancelled run reports no usage). Every output line is appended to logPath.
  */
-export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {}, reviewOnly = false, image = null, imageFile = null, managedReview = false }) {
+export async function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effort = "", resume = null, onActivity = () => {}, reviewOnly = false, image = null, imageFile = null, managedReview = false }) {
   signal?.throwIfAborted();
+  if (managedReview && !reviewOnly && !resume) {
+    prompt = await editorPrompt(cwd, prompt);
+    signal?.throwIfAborted();
+  }
+  if (agent === "claude" && imageFile && !image) {
+    image = await readFile(path.resolve(cwd, imageFile));
+    signal?.throwIfAborted();
+  }
   const [command, args] = commandFor(agent, prompt, cwd, { model, effort, resume, reviewOnly, imageFile });
   const log = createWriteStream(logPath, { flags: "a" });
   log.write(`\n=== ${new Date().toISOString()} ${command} model=${model || "default"} effort=${effort || "default"}${reviewOnly ? " visual-review" : ""}${resume ? ` resume=${resume}` : ""} ===\n`);
@@ -175,7 +186,7 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
       ]}})+"\n");
     }
     let decision = "";
-    let buffer = "";
+    const fragments = [];
     let lastError = "";
     let usedModel = null;
     let limit = null;
@@ -202,16 +213,22 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
         if (activity?.startsWith("Ошибка агента")) lastError = activity;
       } catch { /* not JSON */ }
     };
-    child.stdout.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      let index;
-      while ((index = buffer.indexOf("\n")) >= 0) {
-        onLine(buffer.slice(0, index));
-        buffer = buffer.slice(index + 1);
+    // Tool results can span many chunks. Scan each chunk once, joining
+    // only complete events. The stream decoder preserves split UTF-8 words.
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      let start = 0, end;
+      while ((end = chunk.indexOf("\n", start)) >= 0) {
+        const tail = chunk.slice(start, end);
+        if (fragments.length) {
+          fragments.push(tail);
+          onLine(fragments.join(""));
+          fragments.length = 0;
+        } else onLine(tail);
+        start = end + 1;
       }
+      if (start < chunk.length) fragments.push(chunk.slice(start));
     });
-    child.stderr.on("data", (chunk) => {
-      const text = chunk.toString("utf8");
+    child.stderr.setEncoding("utf8").on("data", (text) => {
       log.write(text);
       if (text.trim()) lastError = trim(text, 300);
     });
@@ -219,7 +236,7 @@ export function runAgent(agent, { prompt, cwd, logPath, signal, model = "", effo
     signal?.addEventListener("abort", abort, { once: true });
     child.on("error", (error) => { log.end(); reject(error); });
     child.on("close", (code) => {
-      if (buffer) onLine(buffer);
+      if (fragments.length) onLine(fragments.join(""));
       signal?.removeEventListener("abort", abort);
       log.end();
       if (signal?.aborted) reject(new Error("Отменено"));

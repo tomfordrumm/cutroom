@@ -2,7 +2,7 @@
 """Cutroom vision helpers (OpenCV). Output is JSON on stdout.
 
   vision.py faces MODEL WIDTH HEIGHT FPS   raw bgr24 frames on stdin -> one JSON line per frame
-  vision.py bbox PNG [PNG...]              bounding box of visible pixels of each RGBA PNG
+  vision.py bbox [--faces JSON] PNG ...    visible bounds and optional coverage of each face
   vision.py carry A B [A B ...]            share of A's content still in place in B, per pair
   vision.py sheet OUT COLS IMG:LABEL ...   contact sheet of pictures with labels under them
 """
@@ -64,9 +64,9 @@ def faces(model, width, height, fps):
             write()
 
 
-def bbox(files):
+def bbox(files, regions=None):
     result = []
-    for file in files:
+    for i, file in enumerate(files):
         image = cv2.imread(file, cv2.IMREAD_UNCHANGED)
         if image is None or image.ndim != 3:
             result.append(None)
@@ -76,11 +76,16 @@ def bbox(files):
             result.append({"width": image.shape[1], "height": image.shape[0], "box": [0, 0, image.shape[1], image.shape[0]]})
             continue
         # Soft shadows and glows are not the element's footprint.
-        ys, xs = np.nonzero(image[:, :, 3] > 100)
-        if len(xs) == 0:
-            result.append({"width": image.shape[1], "height": image.shape[0], "box": None})
-        else:
-            result.append({"width": image.shape[1], "height": image.shape[0], "box": [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]})
+        mask = (image[:, :, 3] > 100).view(np.uint8)
+        height, width = mask.shape
+        x, y, w, h = cv2.boundingRect(mask)
+        item = {"width": width, "height": height, "box": [x, y, x + w, y + h] if w else None}
+        if regions and regions[i]:
+            left, top, right, bottom = regions[i]
+            visible = mask[max(0, top):max(0, bottom), max(0, left):max(0, right)]
+            if visible.size:
+                item["faceCoverage"] = cv2.countNonZero(visible) / visible.size
+        result.append(item)
     print(json.dumps(result))
 
 
@@ -90,10 +95,14 @@ def _content(gray):
     return np.abs(gray.astype(np.int16) - ground) > 28
 
 
-def carry(files):
+def carry(files, reference=None):
     """For each pair (last frame of a scene, first of the next): how much of what
     was on screen is still there. A slide change scores near 0."""
     result = []
+    if reference:
+        from reference_cuts import read_steps, take_step
+        steps = read_steps(reference["folder"])
+        matches = [None] * len(reference["positions"])
     for a_file, b_file in zip(files[0::2], files[1::2]):
         a, b = cv2.imread(a_file, cv2.IMREAD_GRAYSCALE), cv2.imread(b_file, cv2.IMREAD_GRAYSCALE)
         if a is None or b is None:
@@ -102,13 +111,15 @@ def carry(files):
         width = 160
         a = cv2.resize(a, (width, int(a.shape[0] * width / a.shape[1])), interpolation=cv2.INTER_AREA)
         b = cv2.resize(b, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_AREA)
+        if reference and steps:
+            matches[len(result)] = take_step(steps, reference["positions"][len(result)], a, b)
         content = _content(a)
         if content.sum() < 20:
             result.append(1.0)
             continue
         kept = (np.abs(a.astype(np.int16) - b.astype(np.int16)) < 22) & content & _content(b)
         result.append(round(float(kept.sum() / content.sum()), 3))
-    print(json.dumps(result))
+    print(json.dumps({"scores": result, "matches": matches} if reference else result))
 
 
 def sheet(out, cols, items):
@@ -143,9 +154,15 @@ if __name__ == "__main__":
     if command == "faces":
         faces(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]))
     elif command == "bbox":
-        bbox(sys.argv[2:])
+        if sys.argv[2:3] == ["--faces"]:
+            bbox(sys.argv[4:], json.loads(sys.argv[3]))
+        else:
+            bbox(sys.argv[2:])
     elif command == "carry":
-        carry(sys.argv[2:])
+        if sys.argv[2:3] == ["--reference"]:
+            carry(sys.argv[4:], json.loads(sys.argv[3]))
+        else:
+            carry(sys.argv[2:])
     elif command == "sheet":
         sheet(sys.argv[2], int(sys.argv[3]), sys.argv[4:])
     else:

@@ -7,6 +7,7 @@
 import React, { useId, useMemo, type CSSProperties, type ReactNode } from "react"
 import { AbsoluteFill, Easing, interpolate, random } from "remotion"
 import { CLAMP } from "./common"
+import { TapReveal, TrackCut } from "./action-cuts"
 
 export type CutOptions = {
   direction: "left" | "right" | "up" | "down"
@@ -520,6 +521,8 @@ export function Flash({ p, from, to }: CutProps) {
 }
 
 export const MORE_CUTS = {
+  tapReveal: TapReveal,
+  trackCut: TrackCut,
   lensZoom: LensZoom,
   glitch: Glitch,
   chromaSlide: ChromaSlide,

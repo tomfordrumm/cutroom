@@ -127,3 +127,12 @@ test("compose uses action-local time, inherits the direction and maps copy but n
   assert.deepEqual(result.graphics.overlays[1].props.rows,[[item]]);
   assert.deepEqual(action.rows,[[item]]);
 });
+
+test("a replacement action cannot accidentally inherit the previous click",()=>{
+  const old=structuredClone(scope);
+  old.map.scenes[1].actionAt=3;
+  const replace=extra=>compileVisual(old,{scenes:{demo:{...patch,...extra}}}).map.scenes[1];
+  assert.equal(replace({}).actionAt,undefined);
+  assert.equal(replace({actionAt:5}).actionAt,5);
+  assert.equal(old.map.scenes[1].actionAt,3);
+});

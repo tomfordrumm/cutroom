@@ -1,7 +1,11 @@
 // Plan-only checks. No graphics, renderer or model required. Times are source seconds.
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { actionTime } from "./action-frames.js";
 import { sourceRangeToProgram } from "./timeline.js";
+import { chooseOpening, openingMarkdown, openingNote } from "./opening.js";
+import { STYLE_FILE } from "./reference-style.js";
 
 export const SCENES_FORMAT = "cutroom-scenes-v3";
 export const MAX_WORDS = 10;
@@ -17,6 +21,13 @@ const fields = {
 };
 const filled = (s) => typeof s === "string" && s.trim().length > 0;
 const tokens = (s) => String(s).toLowerCase().replaceAll("ё", "е").match(/[\p{L}\p{N}]+/gu) ?? [];
+// A clock or one typographically grouped counter is one reading unit. Keep the original
+// tokenization for secret matching and transcript comparisons.
+export const readingWords = value => tokens(String(value).replace(
+  /(?<![\p{L}\p{N}:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\p{L}\p{N}:])/gu, "0"
+).replace(
+  /(?<![\p{L}\p{N}])\d{1,3}(?:[\u00a0\u202f\u2009]\d{3})+(?![\p{L}\p{N}])/gu, "0"
+)).length;
 const contains = (text, phrase) => {
   const part = tokens(phrase).join(" ");
   return part && (" " + tokens(text).join(" ") + " ").includes(" " + part + " ");
@@ -60,6 +71,13 @@ export function reviewDirection(plan, timeline, extraText = []) {
     if (purpose === "evidence" && s.basis === "brief") warnings.push(`${id}: сверь утверждение из брифа с доступным источником. Чужое заявление не подтверждает само себя.`);
     const missing = required.filter((key) => !filled(s[key]));
     if (missing.length) fail(`заполни ${missing.join(", ")}. См. guide/direction.md.`);
+    if (s.actionAt != null) {
+      if (purpose !== "demonstration" || s.frame !== "graphic" ||
+          !Number.isFinite(s.actionAt) || s.actionAt <= s.start || s.actionAt >= s.end)
+        fail("actionAt — секунда исходника внутри графической demonstration.");
+      else if (ranges && actionTime(ranges, s.actionAt) == null)
+        fail("actionAt попал в вырезанный фрагмент. Укажи видимое действие на склейке.");
+    }
     if (purpose === "demonstration" && filled(s.result)) {
       if ([s.before, s.action].some((v) => filled(v) && v.trim() === s.result.trim())) fail("result должен показывать перемену для пользователя.");
       if (/галочк|логотип|стрелк|пунктир|соединя/i.test(s.result)) warnings.push(`${id}: что изменилось для пользователя, если убрать графические обозначения?`);
@@ -68,7 +86,7 @@ export function reviewDirection(plan, timeline, extraText = []) {
     if (!Array.isArray(s.text) || !s.text.every(filled)) fail("text — массив непустых экранных строк или [].");
     else {
       displayed.push({ id, start: s.start, text: s.text });
-      const n = tokens([...new Set(s.text)].join(" ")).length;
+      const n = readingWords([...new Set(s.text)].join(" "));
       if (n > MAX_WORDS && !isReadingScene(s)) warnings.push(`${id}: в плане ${n} слов. Лимит плашек — ${MAX_WORDS}. Для поста, переписки или документа укажи reading в карте и сохрани смысл. См. guide/direction.md.`);
     }
     if (s.reading != null && !isReadingScene(s)) fail("reading: card, message или document только для показа материала в demonstration/evidence.");
@@ -113,13 +131,39 @@ export async function ensureDirection(dir) {
   const required = request?.output?.scenesFormat === SCENES_FORMAT &&
     (!request.previousVersion || request.previousVersion.scenesFormat === SCENES_FORMAT);
   if (!required && plan?.format !== SCENES_FORMAT) return;
-  const { problems } = await checkDirection(dir, plan);
+  const { problems } = await checkDirection(dir, plan, { request, enforce:true });
   if (problems.length) throw new Error("cutroom scenes check — исправь план до графики:\n" + problems.join("\n"));
 }
 
-export async function checkDirection(dir, plan) {
+async function publish(dir, name, text) {
+  const target = path.join(dir, name);
+  const temporary = target + "." + randomUUID() + ".tmp";
+  await writeFile(temporary, text, { flag:"wx" });
+  await rename(temporary, target);
+}
+
+export async function checkDirection(dir, plan, { request, enforce = false } = {}) {
   if (plan === undefined) plan = await optionalJson(dir, "scenes.json");
   const timeline = await optionalJson(dir, "timeline.json");
   if (!timeline) throw new Error("Сначала выполни cutroom cut.");
-  return reviewDirection(plan, timeline);
+  const report = reviewDirection(plan, timeline);
+  if (report.problems.length) return report;
+  if (request === undefined) request = await optionalJson(dir, "request.json");
+  if (request?.output?.scenesFormat !== SCENES_FORMAT || request.previousVersion || request.agent === "none") return report;
+
+  // Regenerate from the current cut even on retries. Neither a stale board nor
+  // editing the generated file can select another version's opening.
+  const [style, motion] = request.reference
+    ? await Promise.all([optionalJson(dir, STYLE_FILE), optionalJson(dir, "reference/motion.json")]) : [];
+  const board = chooseOpening(plan, timeline, request, style, motion);
+  if (!board) {
+    report.problems.push("Добавь в карту начало склейки (первые 6 с), даже если там только автор. См. guide/direction.md.");
+    return report;
+  }
+  await publish(dir, "opening.md", openingMarkdown(board));
+  await publish(dir, "opening.json", JSON.stringify(board, null, 2) + "\n");
+  const { message, mismatch } = openingNote(board, plan);
+  if (!board.selected || (enforce && mismatch)) report.problems.push(message);
+  else report.warnings.push(message);
+  return { ...report, opening:board };
 }

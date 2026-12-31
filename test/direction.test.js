@@ -134,3 +134,42 @@ test("reading a client post and reply can exceed the label limit, with a timed w
     custom: [{ text: "Другая строка", file: "Post.tsx" }] });
   assert.match(undeclared.problems.join(" "), /нет в scenes/);
 });
+
+test("actionAt belongs to a kept instant in a graphic demonstration",()=>{
+  assert.equal(errors({...demo,actionAt:3}),"");
+  for(const actionAt of ["3",2,4,NaN]) assert.match(errors({...demo,actionAt}),/actionAt/);
+  for(const actionAt of [4,6]) assert.match(errors({...demo,end:10,actionAt}),/вырезанный/);
+  assert.equal(errors({...demo,end:10,actionAt:8}),"");
+  assert.match(errors({...live,actionAt:1}),/actionAt/);
+});
+
+test("time labels count once in both passes without swallowing genuine extra words", async () => {
+  const { readingWords } = await import("../src/direction.js");
+  assert.equal(readingWords("Завтра к 15:00"),3);
+  assert.equal(readingWords("в 9:05:04 и 19:45"),4);
+  assert.equal(readingWords("99:99"),2);
+  const props = {step:"send", workflowStyle:"tech", title:"Пример переписки", body:"Когда будет готов заказ?",
+    text:"Завтра к 15:00", button:"Отправить"};
+  const scene = {...live,frame:"graphic",device:"example",overlays:["a"],text:[props.title,props.body,props.text,props.button]};
+  const options = {graphics:{overlays:[{id:"a",type:"workflow",start:0,end:2,props}]},scenes:plan(scene),timeline,speech:[]};
+  assert.deepEqual(reviewDirection(options.scenes,timeline).warnings,[]);
+  assert.deepEqual(reviewScenes(options).problems,[]);
+  scene.text.push("Лишнее");
+  assert.match(reviewDirection(options.scenes,timeline).warnings.join(),/11 слов/);
+  assert.match(reviewScenes(options).problems.join(),/11 слов/);
+});
+
+test("word shifts contribute screen copy, including both states", async () => {
+  const {overlayText} = await import("../src/scenes.js");
+  for(const type of ["pack","custom"]) assert.deepEqual(overlayText({
+    type, component:"WordShift",props:{line:"Ищу",before:"клиента",after:"его пост"}
+  }),["Ищу","клиента","его пост"]);
+});
+
+test("formatted gauge values count once and separate labels stay separate", async () => {
+  const { readingWords } = await import("../src/direction.js");
+  assert.equal(readingWords("Токены на план монтажа Было Стало 35\u202f906 25\u202f627 −29%"),9);
+  assert.equal(readingWords("1\u00a0000\u00a0000 и 12\u2009345"),3);
+  assert.equal(readingWords("35 906 25 627"),4);
+  assert.equal(readingWords("12\u202f34 5\u202f6789"),4);
+});

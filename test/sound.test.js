@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { masterGainDb, normalizeSound, SOUND_DEFAULTS, trackGains } from "../src/sound.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { masterGainDb, measureTracks, normalizeSound, SOUND_DEFAULTS, trackGains } from "../src/sound.js";
 
 test("sound settings fill defaults and reject values out of range", () => {
   assert.deepEqual(normalizeSound({}), SOUND_DEFAULTS);
@@ -18,6 +21,21 @@ test("effects land at the same level relative to the voice whatever their file l
   assert.ok(Math.abs(-24.2 + 20 * Math.log10(quiet.volume) - -37.8) < 0.05);
   // The agent can only lower an effect.
   assert.ok(trackGains({ type: "sfx", fileLufs: -8.6, voiceLufs: -27.8, settings, volume: 0.5 }).volume < loud.volume);
+});
+
+test("short accents retain a peak ceiling across cache reads and respect reductions", async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cutroom-sfx-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = new URL("../sounds/click/click-1.ogg", import.meta.url).pathname;
+  const tracks = { click: { type: "sfx", file } };
+  const { click } = await measureTracks(dir, tracks);
+  assert.deepEqual((await measureTracks(dir, tracks)).click, click);
+  const voiceLufs = -26.9;
+  const gain = (fileLufs, volume = 1) => trackGains({ type: "sfx", fileLufs, voiceLufs, settings: SOUND_DEFAULTS, volume }).volume;
+  assert.ok(gain(click) > 0 && gain(click) < gain(click.lufs));
+  assert.ok(click.peak + 20 * Math.log10(gain(click)) <= voiceLufs + 6.05);
+  assert.ok(Math.abs(gain(click, 0.5) - gain(click) / 2) <= 0.0001);
+  assert.equal(gain({ lufs: -22, peak: -12 }), gain(-22));
 });
 
 test("music has a level under speech and a higher one in pauses", () => {

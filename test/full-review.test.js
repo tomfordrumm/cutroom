@@ -1,3 +1,4 @@
+import { actionFrames } from "../src/action-frames.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -5,7 +6,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { editorReviewLimit, autoReview, candidates, parseVerdicts, repairPlan, screenReview } from "../src/full-review.js";
+import { editorReviewLimit, autoReview, candidates, parseVerdicts, repairPlan, screenReview, screenDefects, screenPrompt } from "../src/full-review.js";
 import { commandFor } from "../src/agent.js";
 
 const timeline = {duration:3,frameRate:{numerator:30,denominator:1},segments:[
@@ -77,6 +78,8 @@ test("isolated image decision uses stdin for Claude and a local file for Codex",
     const [,args]=commandFor(a,"prompt","/tmp",{reviewOnly:true,imageFile:"frames.jpg"});
     assert.ok(args.includes(a==="claude"?"--input-format":"--image"));
     assert.equal(args.includes("prompt"),a!=="claude");
+    // codex exec --image accepts multiple files and otherwise consumes the prompt.
+    if(a==="codex") assert.deepEqual(args.slice(-4),["--image","frames.jpg","--","prompt"]);
     assert.ok(!args.includes("--resume"));
   }
 });
@@ -126,4 +129,70 @@ test("visible edge clipping outranks density, a transient entrance alone is allo
     samples:lines.map(edgeLines=>({edges:.03,spread:25,fineLines:i===1?2:0,edgeLines})), changes:[.3,.3]
   }));
   assert.deepEqual(candidates(report,[],data).map(c=>c.id),["zoom","fine"]);
+});
+
+
+test("action markers follow the cut, preserve late results and never leave the shot",()=>{
+  const prep={fps:30,overlays:[],timeline:{segments:[
+    {sourceStart:10,sourceEnd:12,programStart:0,programEnd:2},
+    {sourceStart:17,sourceEnd:23,programStart:2,programEnd:8},
+  ]}};
+  const sample=actionAt=>actionFrames({actionAt},0,240,prep);
+  assert.deepEqual(sample(18),{origin:"marker",frames:[76,90,216]});
+  assert.deepEqual(sample(22.9).frames,[223,237,239]);
+  for(const at of [12,14]) assert.equal(sample(at).missed,"cut");
+  for(const at of [10.001,22.99]) assert.equal(sample(at).missed,"edge");
+  for(let n=3;n<100;n++) {
+    const [a,b,c]=actionFrames({},70,70+n,prep).frames;
+    assert.ok(70<=a && a<b && b<c && c<70+n);
+  }
+});
+
+test("only infer the press for one native send owned by the scene",()=>{
+  const send={type:"workflow",props:{step:"send"},id:"s",from:120,to:221};
+  const scene={overlays:["s","other"]};
+  const sample=(...overlays)=>actionFrames(scene,90,260,{fps:30,overlays});
+  assert.deepEqual(sample(send),{origin:"send",frames:[171,185,211]});
+  assert.equal(sample({...send,props:{...send.props,workflowStyle:"realistic"}}).frames[1],184);
+  for(const item of [{...send,id:"elsewhere"},{...send,to:300},{...send,type:"custom"}])
+    assert.equal(sample(item).origin,undefined);
+  assert.equal(sample(send,{...send,id:"other"}).origin,undefined);
+});
+
+test("button flashes and returns to the initial state, but heuristics alone never trigger a retry",()=>{
+  const report={overlays:[],scenes:[{id:"s",start:0,end:2,samples:{origin:"marker",frames:[12,26,54]}}]};
+  const samples=Array(3).fill({spread:21,edges:.04});
+  const flagged=candidates(report,[{id:"s",action:"Выбрать"}],[{samples,changes:[.03,.04],net:.001}]);
+  assert.match(flagged[0].reasons[0],/вернулся/);
+  assert.deepEqual(screenDefects({flagged}),[]);
+  const decisions=parseVerdicts('["pass","control","unsure","disconnect"]',["a","b","c","d"].map(id=>({id})));
+  const fixes=screenDefects({decisions:[...decisions,{code:"other",reason:"not allowed"}]});
+  assert.equal(fixes.length,2);
+  assert.match(fixes[0],/b .*ряд 2.*кнопк/);
+  assert.match(fixes[1],/d .*ряд 4.*адресата/);
+});
+
+test("the image critic keeps every selected row within its hard prompt cap",()=>{
+  const text="\u0001".repeat(220);
+  const rows=[0,1,2].map(i=>({id:text,task:text,before:text,action:text,result:text,at:[i*3,i*3+1,i*3+2]}));
+  const prompt=screenPrompt(rows);
+  assert.ok(prompt.length<=4200);
+  assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)).map(r=>r.at),rows.map(r=>r.at));
+});
+
+test("an unmarked edited demo uses one placed click as a hint without requesting another model call",()=>{
+  const prep={fps:30,timeline:{segments:timeline.segments},overlays:[]};
+  const demo={purpose:"demonstration",frame:"graphic"};
+  const fx={type:"sfx",file:"sounds/click/mouse-click.ogg",from:65};
+  const shot=(...audio)=>actionFrames(demo,0,90,{...prep,audio});
+  assert.deepEqual(shot(fx),{origin:"click",frames:[11,65,86]});
+  assert.equal(shot({...fx,file:"library/sfx/Mouse Click.mp3"}).origin,"click");
+  for (const patch of [{type:"music"},{volume:0},{from:90},{file:"sounds/pop/open.ogg"}])
+    assert.equal(shot({...fx,...patch}).origin,undefined);
+  assert.equal(shot(fx,{...fx,from:35}).origin,undefined);
+  assert.equal(actionFrames({...demo,frame:"author"},0,90,{...prep,audio:[fx]}).origin,undefined);
+  assert.equal(actionFrames({...demo,actionAt:11},0,90,{...prep,audio:[fx]}).origin,"marker");
+  const report={overlays:[],scenes:[{id:"s",start:0,end:3,samples:shot(fx)}]};
+  const samples=Array(3).fill({spread:21,edges:.04});
+  assert.deepEqual(candidates(report,[],[{samples,changes:[.1,.2],net:.25}]),[]);
 });

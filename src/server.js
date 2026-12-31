@@ -21,6 +21,7 @@ import { enginesSnapshot, installOnetake, installOnetakePro, removeOnetake, setE
 import { assetsDir, builtinSounds, categoryDir, checkUpload, freeName, LIBRARY_CATEGORIES, listAssets, listLibrary, MEDIA_MIME, SOUNDS_DIR } from "./library.js";
 import { isWhisperModel, modelDownloaded, WHISPER_MODELS, whisperModelId } from "./models.js";
 import { listSources } from "./sources.js";
+import { changeReference, getReference, versionReference } from "./reference.js";
 import { cachedStorage, diskSpace, forgetStorage } from "./storage.js";
 import { versionInfo, VERSION } from "./release.js";
 import { buildDiagnostics, parseVideoIds } from "./diagnostics.js";
@@ -170,11 +171,14 @@ async function versionsOf(videoId) {
     const read = async (file) => { try { return JSON.parse(await readFile(path.join(vdir, file), "utf8")); } catch { return null; } };
     const edit = await read("edit.json");
     if (!edit) return null;
-    const [build, outputs] = await Promise.all([read("build.json"), readdir(path.join(vdir, "out")).catch(() => [])]);
+    const [build, outputs, snapshot] = await Promise.all([
+      read("build.json"), readdir(path.join(vdir, "out")).catch(() => []), versionReference(vdir),
+    ]);
     return {
       number: Number(name.slice(1)),
       name,
       createdAt: edit.createdAt,
+      hasReference: Boolean(snapshot),
       durationSeconds: edit.output?.durationSeconds ?? null,
       removedSeconds: edit.output?.removedSeconds ?? null,
       agent: build?.agent ?? null,
@@ -518,10 +522,38 @@ route("POST", "/api/videos", async (req, res) => {
 route("GET", "/api/videos/:id", async (req, res, { params }) => {
   const video = requireVideo(params.id);
   const messages = db.prepare("SELECT * FROM messages WHERE video_id = ? ORDER BY id").all(video.id)
-    .map((message) => ({ ...message, attachments: messageAttachments(message) }));
-  const [sources, assets, versions] = await Promise.all([listSources(video.id), listAssets(video.id), versionsOf(video.id)]);
-  await sendJson(req, res, { ...videoSummary(video), sources, assets, versions, messages, proposals: videoProposals(video.id) });
+    .map((message) => ({ ...message, region: JSON.parse(message.region), attachments: messageAttachments(message) }));
+  const [sources, assets, versions, reference] = await Promise.all([listSources(video.id), listAssets(video.id), versionsOf(video.id), getReference(video.id)]);
+  await sendJson(req, res, { ...videoSummary(video), sources, assets, versions, reference, messages, proposals: videoProposals(video.id) });
 });
+route("GET", "/api/videos/:id/reference", async (req, res, { params }) => {
+  const video = requireVideo(params.id);
+  await sendJson(req, res, { reference: await getReference(video.id) });
+});
+async function setReference(req, res, { params, query }) {
+  const { id } = requireVideo(params.id);
+  const checkWritable = () => {
+    if (activeJob(id)) throw new HttpError(409, "Идёт монтаж, изменение референса подождёт");
+  };
+  checkWritable();
+  let input = null;
+  if (req.method === "PUT") input = { stream: req, name: safeName(query.get("name")) };
+  if (req.method === "POST") {
+    const timeout = setTimeout(() => req.destroy(), 10_000);
+    try {
+      input = { url: (await readBody(req, 16_384))?.url };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const reference = await changeReference(id, input, checkWritable);
+  db.prepare("UPDATE videos SET updated_at = ? WHERE id = ?").run(now(), id);
+  forgetStorage();
+  send(res, 200, { reference });
+}
+route("PUT", "/api/videos/:id/reference", setReference);
+route("POST", "/api/videos/:id/reference", setReference);
+route("DELETE", "/api/videos/:id/reference", setReference);
 route("PATCH", "/api/videos/:id", async (req, res, { params }) => {
   const video = requireVideo(params.id);
   const body = await readBody(req);
@@ -584,8 +616,8 @@ route("GET", "/media/videos/:id/assets/:file", async (req, res, { params }) => {
 
 route("POST", "/api/videos/:id/messages", async (req, res, { params }) => {
   const video = requireVideo(params.id);
-  const { body, refVersion, atSeconds, endSeconds, attachments = [] } = await readBody(req);
-  await addComment(video.id, { body, refVersion, atSeconds, endSeconds, attachments }, safeName);
+  const { body, refVersion, atSeconds, endSeconds, region, attachments = [] } = await readBody(req);
+  await addComment(video.id, { body, refVersion, atSeconds, endSeconds, region, attachments }, safeName);
   send(res, 201, { ok: true });
 });
 // Only comments not yet sent to an edit can be removed; sent ones belong to a version's request.
@@ -670,6 +702,22 @@ route("GET", "/api/videos/:id/versions/:version/log", async (req, res, { params 
   send(res, 200, text.slice(-200_000));
 });
 
+async function requireVersionReference(params) {
+  const video = requireVideo(params.id);
+  const number = Number(params.version);
+  if (!Number.isSafeInteger(number) || number < 1) throw new HttpError(404, "Нет такой версии");
+  const files = await versionReference(path.join(videoDir(video.id), "versions", versionName(number)));
+  if (!files) throw new HttpError(404, "У этой версии нет снимка референса");
+  return files;
+}
+route("GET", "/api/videos/:id/versions/:version/reference", async (req, res, { params }) => {
+  const files = await requireVersionReference(params);
+  await sendJson(req, res, JSON.parse(await readFile(files.geometry, "utf8")));
+});
+route("GET", "/media/videos/:id/versions/:version/reference\\.jpg", async (req, res, { params }) => {
+  const files = await requireVersionReference(params);
+  await serveFile(req, res, files.sheet);
+});
 route("GET", "/media/videos/:id/versions/:version/:file", async (req, res, { params, query }) => {
   const video = requireVideo(params.id);
   const name = safeName(decodeURIComponent(params.file));

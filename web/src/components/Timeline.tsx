@@ -1,14 +1,10 @@
-import { MessageSquare, Paperclip, Trash2 } from "lucide-react"
+import { MessageSquare, Paperclip, Scan } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
-import { Button } from "@/components/ui/button"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { CommentFiles } from "@/components/CommentFiles"
-import { fmtSpan, fmtTime, vname, type Message, type Range, type Timeline as TimelineData } from "@/lib/api"
+import { fmtFrame, fmtSpan, fmtTime, type Message, type Range, type Timeline as TimelineData } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 type Props = {
-  videoId: number
   timeline: TimelineData
   currentTime: number
   comments: Message[]
@@ -16,7 +12,7 @@ type Props = {
   selection: Range | null
   onSelect: (range: Range | null) => void
   onSeek: (seconds: number) => void
-  onDelete: (message: Message) => void
+  onJump: (message: Message) => void
 }
 
 const OVERLAY_NAME: Record<string, string> = {
@@ -49,47 +45,27 @@ export function SpokenLine({ timeline, currentTime }: { timeline: TimelineData; 
   )
 }
 
-function CommentMarker({ videoId, comment, left, onSeek, onDelete }: { videoId: number; comment: Message; left: string; onSeek: (s: number) => void; onDelete: (m: Message) => void }) {
-  const pending = comment.version == null
-  const files = comment.attachments ?? []
+function CommentMarker({ comment, left, onJump }: { comment: Message; left: string; onJump: Props["onJump"] }) {
+  const label = comment.end_seconds == null ? fmtFrame(comment.at_seconds!) : fmtSpan(comment.at_seconds!, comment.end_seconds)
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => onSeek(comment.at_seconds!)}
-          aria-label={`Правка на ${fmtSpan(comment.at_seconds!, comment.end_seconds)}`}
-          className={cn(
-            "absolute bottom-1 z-10 grid size-6 -translate-x-1/2 place-items-center rounded-full text-white shadow ring-2 ring-background transition-transform hover:scale-110",
-            pending ? "bg-amber-500" : "bg-zinc-400 dark:bg-zinc-600",
-          )}
-          style={{ left }}
-        >
-          {files.length ? <Paperclip className="size-3" /> : <MessageSquare className="size-3" />}
-        </button>
-      </PopoverTrigger>
-      {/* React events bubble out of portals: keep the timeline from capturing this pointer */}
-      <PopoverContent side="top" className="w-72 gap-2 text-sm" onPointerDown={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span className="tabular-nums">{fmtSpan(comment.at_seconds!, comment.end_seconds)}</span>
-          <span>{pending ? "уйдёт в следующую версию" : `учтена в ${vname(comment.version!)}`}</span>
-        </div>
-        <p className="whitespace-pre-wrap break-words">{comment.body}</p>
-        <CommentFiles videoId={videoId} names={files} />
-        {pending && (
-          <div className="flex justify-end">
-            <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onDelete(comment)}>
-              <Trash2 /> Удалить
-            </Button>
-          </div>
-        )}
-      </PopoverContent>
-    </Popover>
+    <button
+      type="button"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={() => onJump(comment)}
+      aria-label={`Правка на ${label}`}
+      title={comment.body}
+      className={cn(
+        "absolute bottom-1 z-10 grid size-6 -translate-x-1/2 place-items-center rounded-full text-white shadow ring-2 ring-background transition-transform hover:scale-110",
+        comment.version == null ? "bg-amber-500" : "bg-zinc-400 dark:bg-zinc-600",
+      )}
+      style={{ left: `clamp(14px, ${left}, 100% - 14px)` }}
+    >
+      {comment.region ? <Scan className="size-3.5" /> : comment.attachments?.length ? <Paperclip className="size-3" /> : <MessageSquare className="size-3" />}
+    </button>
   )
 }
 
-export function Timeline({ videoId, timeline, currentTime, comments, selection, onSelect, onSeek, onDelete }: Props) {
+export function Timeline({ timeline, currentTime, comments, selection, onSelect, onSeek, onJump }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<number | null>(null)
   const dragging = useRef(false)
@@ -116,7 +92,10 @@ export function Timeline({ videoId, timeline, currentTime, comments, selection, 
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  onClick={() => onSeek(o.start)}
+                  onClick={() => {
+                    onSeek(o.start)
+                    onSelect({ start: o.start, end: o.end })
+                  }}
                   className={cn("absolute inset-y-0.5 overflow-hidden rounded px-1 text-left text-[10px] leading-4 text-white whitespace-nowrap text-ellipsis", OVERLAY_COLOR[o.type] ?? "bg-violet-500")}
                   style={{ left: pct(o.start), width: pct(o.end - o.start) }}
                 >
@@ -206,7 +185,7 @@ export function Timeline({ videoId, timeline, currentTime, comments, selection, 
           <span className="absolute -top-1 left-1/2 size-2.5 -translate-x-1/2 rounded-full bg-red-500" />
         </div>
         {comments.map((c) => (
-          <CommentMarker key={c.id} videoId={videoId} comment={c} left={pct(c.at_seconds!)} onSeek={onSeek} onDelete={onDelete} />
+          <CommentMarker key={c.id} comment={c} left={pct(c.at_seconds!)} onJump={onJump} />
         ))}
       </div>
       <div className="relative h-4 overflow-hidden text-[10px] text-muted-foreground">

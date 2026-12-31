@@ -32,11 +32,13 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { packetWithDictionary } from "./dictionary-text.js";
-import { analyze, applyDecisions, buildPlan, exportPlan } from "@openroughcut/core";
+import { analyze, applyDecisions, buildPlan, detectSilences, exportPlan } from "@openroughcut/core";
+import { applyManualOverrides } from "@openroughcut/core/edit-plan.js";
 import { run } from "@openroughcut/core/process.js";
 import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderVideo } from "@openroughcut/core/render-video.js";
-import { storedSilences } from "./silences.js";
+import { storedSilences, transcriptWords } from "./silences.js";
+import { speechTailKeeps, tailThreshold } from "./speech-edges.js";
 import { measureLoudness } from "./sound.js";
 import { ensureSourceCopy, readKeptOnly } from "./source-copy.js";
 import { placeUnits, placeWords, segmentsFromKeeps } from "./timeline.js";
@@ -160,6 +162,18 @@ const hasFlock = () => spawnSync("flock", ["--version"], { stdio: "ignore" }).st
 
 const isFresh = async (dir, stamp, inputs) => stamp?.inputs === inputs && stamp.voiceLufs !== undefined && await exists(path.join(dir, "out", "cut.mp4"));
 
+// One audio-only pass per recording, shared by the CLI and the worker.
+async function tailPauses(version, signal) {
+  const thresholdDb = tailThreshold(version.silences);
+  if (thresholdDb == null) return [];
+  const file = path.join(version.analysisDir, "tail-pauses-v1.json");
+  const saved = await readJsonOrNull(file);
+  if (saved?.thresholdDb === thresholdDb && Array.isArray(saved.ranges)) return saved.ranges;
+  const ranges = await detectSilences(version.sourcePath, { thresholdDb, minimumSilence: 0.06 }, { signal });
+  await writeJson(file, { thresholdDb, ranges });
+  return ranges;
+}
+
 /**
  * Build the plan and timeline from one snapshot of the files. With `render`,
  * also make out/cut.mp4 fit it (through the renderer process) and return its
@@ -194,6 +208,25 @@ export async function buildCut(dir, { signal, onProgress = () => {}, render = tr
   }
   if (!plan.keeps.length) throw new Error("План монтажа вырезает всю запись.");
 
+  // Preserve old versions' exact cuts, including visual-only revisions. Finish
+  // speech edits before placing any words, scenes, graphics or render stamps.
+  let tails = [];
+  if (version.wordCuts?.version >= 2 && packet.transcript?.segments?.length) {
+    const removals = agentOverrides.filter(o => o.action === "remove");
+    tails = speechTailKeeps({
+      keeps: plan.keeps, frameRate: media.frameRate,
+      words: transcriptWords(packet.transcript),
+      pauses: await tailPauses(version, signal),
+      // v2 rejected the entire tail if even its quiet margin hit a removal.
+      removals: version.wordCuts.version >= 3 ? removals : [],
+      excluded: [
+        ...(version.wordCuts.version === 2 ? removals : []), ...wordCuts.fillers,
+        ...analysis.appliedTextEdits, ...analysis.nonVerbal.applied,
+      ],
+    });
+    if (tails.length) plan = { ...plan, ...applyManualOverrides(plan.removals, tails, plan.durationFrames) };
+  }
+
   const segments = segmentsFromKeeps(plan.keeps, media.frameRate);
   const timeline = {
     duration: segments.at(-1)?.programEnd ?? 0,
@@ -201,6 +234,7 @@ export async function buildCut(dir, { signal, onProgress = () => {}, render = tr
     segments,
     words: placeWords(packet.transcript, segments),
     units: placeUnits(packet.units, segments),
+    ...(tails.length ? { speechTails: tails.map(({ segment, signalEnd }) => ({ segment, signalEnd })) } : {}),
   };
   await writeJson(path.join(dir, "timeline.json"), timeline);
 

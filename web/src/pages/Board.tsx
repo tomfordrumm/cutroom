@@ -12,7 +12,8 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Progress } from "@/components/ui/progress"
+import { ReferencePicker, UploadStatus } from "@/components/ReferencePicker"
+import { REFERENCE_HINT, agentReady, referenceError, referenceIssue, saveReference, type ReferenceInput, type UploadStep } from "@/lib/reference"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
@@ -45,7 +46,6 @@ function readAutoEdit() {
 }
 
 const titleFromFile = (name: string) => name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim()
-const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(bytes > 1024 ** 3 ? 0 : 1)} МБ`
 
 /** New video: the recording goes in right here, so the video page opens ready to edit. */
 function NewVideoDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -54,10 +54,18 @@ function NewVideoDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const [brief, setBrief] = useState("")
   const [recording, setRecording] = useState<File | null>(null)
   const [files, setFiles] = useState<File[]>([])
-  const [busy, setBusy] = useState<{ label: string; percent: number | null } | null>(null)
+  const [busy, setBusy] = useState<UploadStep | null>(null)
+  const [reference, setReference] = useState<ReferenceInput>(null)
+  // A retry must reuse the draft, its recording and materials.
+  const [draft, setDraft] = useState<{ id: number; uploaded: boolean } | null>(null)
+  const [error, setError] = useState("")
+  const { data: state } = useAppState()
+  const needsAgent = reference !== null && !agentReady(state)
+  const canStart = (draft?.uploaded ?? !!recording) && !needsAgent
   const [over, setOver] = useState(false)
   // Remembered between videos: whoever starts editing right away usually always does.
   const [autoEdit, setAutoEdit] = useState(readAutoEdit)
+  const start = canStart && autoEdit
   const toggleAutoEdit = (value: boolean) => {
     setAutoEdit(value)
     try { localStorage.setItem(AUTO_EDIT_KEY, value ? "1" : "0") } catch { /* private mode */ }
@@ -74,11 +82,17 @@ function NewVideoDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     setRecording(file)
     if (!titleTouched) setTitle(titleFromFile(file.name))
   }
-  const reset = () => {
+  const finish = (id?: number) => {
+    setBusy(null); setDraft(null); setReference(null); setError("")
     setTitle(""); setTitleTouched(false); setBrief(""); setRecording(null); setFiles([])
+    onOpenChange(false)
+    if (id) navigate(`/video/${id}`)
   }
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault()
+  const close = () => {
+    if (busy) return
+    finish(draft?.id)
+  }
+  const createDraft = async () => {
     let video: Video
     try {
       setBusy({ label: "Создаю ролик", percent: null })
@@ -91,6 +105,7 @@ function NewVideoDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     let uploaded = false
     if (recording) {
       try {
+        setBusy({ label: "Загружаю запись", percent: 0 })
         await upload(`/api/videos/${video.id}/sources?name=${encodeURIComponent(recording.name)}`, recording, (percent) => setBusy({ label: "Загружаю запись", percent }))
         uploaded = true
       } catch (error) {
@@ -99,87 +114,120 @@ function NewVideoDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     }
     for (const [index, file] of files.entries()) {
       try {
-        await upload(`/api/videos/${video.id}/assets?name=${encodeURIComponent(file.name)}`, file, (percent) => setBusy({ label: `Материалы: ${index + 1} из ${files.length}`, percent }))
+        const label = `Материалы: ${index + 1} из ${files.length}`
+        setBusy({ label, percent: 0 })
+        await upload(`/api/videos/${video.id}/assets?name=${encodeURIComponent(file.name)}`, file, (percent) => setBusy({ label, percent }))
       } catch (error) {
         toast.error(`${file.name}: ${(error as Error).message}`)
       }
     }
-    // Materials first, then editing: the agent sees everything attached.
-    if (uploaded && autoEdit) {
+    return { id: video.id, uploaded }
+  }
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (busy || referenceIssue(reference) || (draft && reference === null)) return
+    const video = draft ?? await createDraft()
+    if (!video) return
+    if (reference !== null) {
+      setError("")
+      try {
+        await saveReference(video.id, reference, setBusy)
+      } catch (error) {
+        setDraft(video)
+        setError(referenceError(error))
+        setBusy(null)
+        return
+      }
+    }
+    if (video.uploaded && start) {
       setBusy({ label: "Отправляю в монтаж", percent: null })
       await post(`/api/videos/${video.id}/edit`).catch((error: Error) => toast.error(`Не отправлено в монтаж: ${error.message}`, { duration: 10000 }))
     }
-    setBusy(null)
-    reset()
-    onOpenChange(false)
-    navigate(`/video/${video.id}`)
+    finish(video.id)
   }
 
   return (
     // While files are uploading the dialog stays open: closing it would lose the upload.
-    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next) }}>
-      <DialogContent>
-        <form onSubmit={create} className="grid gap-4">
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className="scroll-pb-40 sm:max-w-lg sm:scroll-pb-28" showCloseButton={!busy}>
+        <form onSubmit={create} className="grid min-w-0 grid-cols-1 gap-3">
           <DialogHeader>
-            <DialogTitle>Новый ролик</DialogTitle>
-            <DialogDescription>Запись, бриф и материалы — ролик откроется готовым к монтажу.</DialogDescription>
+            <DialogTitle className="pr-7">{draft ? "Ролик сохранён в черновиках" : "Новый ролик"}</DialogTitle>
+            <DialogDescription className={draft ? undefined : "sr-only"}>{draft ? "Монтаж не запущен. Попробуйте ещё раз или откройте ролик." : "Добавьте запись сейчас или загрузите её позже."}</DialogDescription>
           </DialogHeader>
-          <div
-            onDragOver={(e) => { e.preventDefault(); setOver(true) }}
-            onDragLeave={() => setOver(false)}
-            onDrop={(e) => { e.preventDefault(); setOver(false); chooseRecording(e.dataTransfer.files[0]) }}
-            onClick={() => !busy && picker.current?.click()}
-            className={cn(
-              "grid cursor-pointer justify-items-center gap-2 rounded-xl border-2 border-dashed p-5 text-center text-sm text-muted-foreground transition-colors hover:bg-muted/50",
-              over && "border-primary bg-primary/5",
-              recording && "border-solid",
-            )}
-          >
+          {!draft && <fieldset disabled={!!busy} className="grid min-w-0 grid-cols-1 gap-3">
+            <button
+              type="button"
+              onDragOver={(e) => { e.preventDefault(); setOver(true) }}
+              onDragLeave={() => setOver(false)}
+              onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) chooseRecording(e.dataTransfer.files[0]) }}
+              onClick={() => !busy && picker.current?.click()}
+              className={cn(
+                "grid grid-cols-1 cursor-pointer justify-items-center gap-1 rounded-xl border-2 border-dashed p-3 text-center text-sm text-muted-foreground transition-colors hover:bg-muted/50",
+                over && "border-primary bg-primary/5",
+                recording && "border-solid",
+              )}
+            >
+              {recording ? (
+                <>
+                  <FileVideo className="size-6 text-foreground" />
+                  <span className="max-w-full truncate font-medium text-foreground">{recording.name}</span>
+                  <span>{fmtBytes(recording.size)} · нажмите, чтобы заменить</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="size-6" />
+                  <span className="font-medium text-foreground">Перетащите исходную запись сюда</span>
+                  <span>или нажмите, чтобы выбрать файл</span>
+                </>
+              )}
+            </button>
             <input ref={picker} type="file" accept="video/*,.mov,.mkv" hidden onChange={(e) => { chooseRecording(e.target.files?.[0]); e.target.value = "" }} />
-            {recording ? (
-              <>
-                <FileVideo className="size-6 text-foreground" />
-                <span className="max-w-full truncate font-medium text-foreground">{recording.name}</span>
-                <span>{megabytes(recording.size)} · нажмите, чтобы заменить</span>
-              </>
-            ) : (
-              <>
-                <Upload className="size-6" />
-                <span className="font-medium text-foreground">Перетащите запись сюда</span>
-                <span>или нажмите, чтобы выбрать. Можно загрузить и позже.</span>
-              </>
-            )}
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="title">Название</Label>
-            <Input id="title" required value={title} onChange={(e) => { setTitle(e.target.value); setTitleTouched(true) }} placeholder="Почему ИИ не заменит монтажёра" />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="brief">Бриф</Label>
-            <Textarea id="brief" rows={4} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="Темп, что вырезать, длительность, формат…" />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="assets">Материалы</Label>
-            <Input id="assets" type="file" multiple accept={MEDIA_ACCEPT.any} onChange={(e) => setFiles([...(e.target.files ?? [])])} />
-            <p className="text-xs text-muted-foreground">
-              {files.length ? `Выбрано файлов: ${files.length}.` : "Картинки, видеовставки, звук для этого ролика. Можно добавить и позже."} Музыка и эффекты для всех роликов — в «Настройки → Библиотека».
-            </p>
-          </div>
-          <label className={cn("flex items-center gap-2 text-sm", !recording && "text-muted-foreground")}>
-            <input type="checkbox" className="size-4 accent-primary" checked={autoEdit} disabled={!recording || !!busy} onChange={(e) => toggleAutoEdit(e.target.checked)} />
-            Сразу отправить в монтаж
-            {!recording && <span className="text-xs">— когда есть запись</span>}
-          </label>
-          {busy && (
-            <div className="grid gap-1.5 text-sm">
-              <span className="text-muted-foreground">{busy.label}{busy.percent != null ? ` · ${busy.percent}%` : "…"}</span>
-              <Progress value={busy.percent ?? 0} />
+            <div className="grid gap-2">
+              <Label htmlFor="title">Название</Label>
+              <Input id="title" required value={title} onChange={(e) => { setTitle(e.target.value); setTitleTouched(true) }} placeholder="Почему ИИ не заменит монтажёра" />
             </div>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="ghost" disabled={!!busy} onClick={() => onOpenChange(false)}>Отмена</Button>
-            <Button type="submit" disabled={!!busy}>{recording ? (autoEdit ? "Создать и смонтировать" : "Создать и загрузить") : "Создать"}</Button>
-          </DialogFooter>
+            <div className="grid gap-2">
+              <Label htmlFor="brief">Бриф</Label>
+              <Textarea id="brief" className="min-h-12" rows={2} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="Темп, что вырезать, длительность, формат…" />
+            </div>
+          </fieldset>}
+          <div className="grid min-w-0 grid-cols-1 gap-2 rounded-xl bg-muted/50 p-3">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-medium">Визуальный референс</span>
+              <span className="text-xs text-muted-foreground">Необязательно · до 3 мин и 150 МБ</span>
+            </div>
+            <p className="text-xs text-muted-foreground">{REFERENCE_HINT}</p>
+            <ReferencePicker value={reference} disabled={!!busy} onChange={input => { setReference(input); setError("") }} />
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          </div>
+          {!draft && <div className="grid gap-2">
+            <Label htmlFor="assets">Материалы для вставки</Label>
+            <Input id="assets" disabled={!!busy} type="file" multiple accept={MEDIA_ACCEPT.any} onChange={(e) => setFiles([...(e.target.files ?? [])])} />
+            <p className="text-xs text-muted-foreground">
+              {files.length ? `Выбрано файлов: ${files.length}.` : "Картинки, видео и звук для этого ролика."}
+            </p>
+          </div>}
+          <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 grid gap-3 border-t bg-popover px-4 py-3">
+            {busy || (draft && reference === null) ? null : needsAgent ? (
+              <p className="text-sm text-muted-foreground">Для монтажа по референсу подключите агента в «Настройки → Агент».</p>
+            ) : (
+              <label className={cn("flex items-center gap-2 text-sm", !canStart && "text-muted-foreground")}>
+                <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={canStart && autoEdit} disabled={!canStart} onChange={(e) => toggleAutoEdit(e.target.checked)} />
+                {canStart ? "Сразу отправить в монтаж" : "Для автозапуска нужна исходная запись"}
+              </label>
+            )}
+            <DialogFooter className="m-0 flex-wrap border-0 bg-transparent p-0">
+              {busy ? <div className="w-full py-1"><UploadStatus step={busy} /></div> : <>
+                <Button type="button" variant="ghost" onClick={close}>{draft ? "Открыть черновик" : "Отмена"}</Button>
+                {(!draft || reference !== null) && <Button type="submit" disabled={!!referenceIssue(reference)}>
+                  {draft ? start ? "Прикрепить и смонтировать" : "Прикрепить референс"
+                    : start ? "Создать и смонтировать" : "Создать черновик"}
+                </Button>}
+              </>}
+            </DialogFooter>
+          </div>
         </form>
       </DialogContent>
     </Dialog>

@@ -53,3 +53,22 @@ export function validateCaptions(raw, problems, where = "captions") {
 }
 
 export const CAPTIONS_DEFAULTS = { style: "pill", position: "bottom", wordsPerPage: 4, uppercase: false };
+
+/** Plain captions have a near-black stroke. Keep the sample hue, but make
+ * very dark active words readable against that stroke, even on a dark shirt.
+ * No change to the palette used by cards, controls or pill captions. */
+export function videoWordAccent(color) {
+  if (typeof color !== "string" || !COLOR.test(color)) return undefined;
+  const hex = color.length === 4 ? color.slice(1).replace(/./g, "$&$&") : color.slice(1, 7);
+  const rgb = hex.match(/../g).map(c => parseInt(c, 16));
+  const luma = channels => {
+    const [r, g, b] = channels.map(c => c <= 10 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  if (luma(rgb) >= 0.3 && color.length !== 9) return color;
+  for (let step = 0; step <= 10; step++) {
+    const result = rgb.map(c => Math.round(c + (255 - c) * step / 10));
+    if (luma(result) >= 0.3) return "#" + result.map(c => c.toString(16).padStart(2, "0")).join("");
+  }
+  return "#ffffff";
+}

@@ -5,6 +5,10 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { buildCut, ensureCutPieces, ensureCutVideo, exists, loadVersion, readJson, runRenderer, startCutRender } from "./cut.js";
+import { referenceMotionHints } from "./reference-style.js";
+import { libraryChoices } from "./library-choice.js";
+import { speechSummary } from "./speech-edges.js";
+import { makeMatteOverlay } from "./matte-overlay.js";
 import { pictureOptions } from "./illustration-choice.js";
 import { versionPack } from "./packs.js";
 import { editorReviewLimit } from "./full-review.js";
@@ -27,6 +31,7 @@ const HELP = `Инструменты монтажёра Cutroom. Запуска�
   cutroom frame <t> [t…]      кадры склейки без графики → frames/frame-<t>.jpg
   cutroom scenes check        проверить замысел по scenes.json и timeline.json до графики
   cutroom gfx check           проверить graphics.json и показать, где окажется графика
+  cutroom gfx check --brief   сводка, все ошибки и предупреждения, код 2 при ошибках карты
   cutroom gfx still <t> [t…]  кадры с графикой → frames/gfx-<t>.png (на стыке — с переходом)
   cutroom gfx review          проверить раскладку каждого элемента: лицо, субтитры,
                               безопасная зона площадки → gfx-review.json, лист
@@ -36,6 +41,8 @@ const HELP = `Инструменты монтажёра Cutroom. Запуска�
   cutroom gfx moves           лист библиотеки движений → frames/moves-sheet.jpg
   cutroom gfx illustrations --search <слова>  подобрать иллюстрации по смыслу без рендера
   cutroom gfx illustrations   листы иллюстраций пакета с id → frames/illustrations-*.jpg
+
+  cutroom matte <начало> <конец>  ведущий без фона по секундам исходника (guide/matting.md)
 
 Клипы на других движках (полноэкранная сцена отдельным видео, guide/clips.md):
   cutroom clip list                          клипы версии и включённые движки
@@ -97,11 +104,16 @@ async function main([command, sub, ...rest]) {
   if (command === "scenes" && sub === "check") {
     await needCut(dir);
     if (!(await exists(path.join(dir, "scenes.json")))) throw new Error("Нет scenes.json. См. guide/direction.md.");
-    const { problems, warnings } = await checkDirection(dir);
+    const plan = await readJson(path.join(dir, "scenes.json"));
+    const { problems, warnings } = await checkDirection(dir, plan);
     for (const issue of problems) console.log("! " + issue);
     for (const warning of warnings) console.log("? " + warning);
     if (problems.length) process.exitCode = 2;
-    else console.log("Структура плана проверена. Сверь замысел каждой сцены с её задачей по guide/direction.md.");
+    else {
+      console.log("Структура плана проверена. Сверь замысел каждой сцены с её задачей по guide/direction.md.");
+      const suggestions = libraryChoices(plan);
+      if (suggestions.length) console.log("Если уместно, готовые варианты. Именованные компоненты через type custom без файла TSX.\n" + suggestions.join("\n"));
+    }
     return;
   }
   if (!(await exists(path.join(dir, "context.json")))) throw new Error("Здесь нет context.json: запускайте в папке версии.");
@@ -115,6 +127,15 @@ async function main([command, sub, ...rest]) {
   if ((command === "gfx" && ["check", "still", "review"].includes(sub)) ||
       (command === "clip" && ["render", "still"].includes(sub))) await ensureDirection(dir);
   const version = await loadVersion(dir);
+
+  if (command === "matte") {
+    await needCut(dir);
+    if (!sub || rest.length !== 1 || !rest[0]) throw new Error("cutroom matte <начало> <конец> — секунды исходника.");
+    const { renderMatte } = await import("./matte.js");
+    const timeline = await readJson(path.join(dir, "timeline.json"));
+    const result = await makeMatteOverlay(dir, version, timeline, Number(sub), Number(rest[0]), renderMatte);
+    return console.log(JSON.stringify(result));
+  }
 
   if (command === "review") {
     const [id] = rest;
@@ -167,6 +188,7 @@ async function main([command, sub, ...rest]) {
     const short = (text) => (text.length > 60 ? `${text.slice(0, 59)}…` : text);
     console.log("Что осталось (время склейки ← время исходника, текст — в transcript.md):");
     for (const unit of timeline.units) console.log(`  ${fmt(unit.programStart)}–${fmt(unit.programEnd)} ← ${unit.sourceStart.toFixed(2)}–${unit.sourceEnd.toFixed(2)}  ${unit.id}  ${short(unit.text)}`);
+    console.log(speechSummary(timeline));
     const joins = describeJoins(timeline.segments, timeline.units);
     if (joins.length) {
       // What each join is, so the agent can decide its transition (graphics.json → cuts, at = a source second of the join).
@@ -202,19 +224,25 @@ async function main([command, sub, ...rest]) {
     if (!(await readGraphics(dir))) throw new Error("Нет graphics.json.");
     const prepared = await prepareGraphics(dir, version.media.duration);
     console.log(`graphics.json в порядке: элементов ${prepared.overlays.length}, звуков ${prepared.audio.length}, субтитры ${prepared.graphics.captions ? `${prepared.graphics.captions.style}, ${prepared.graphics.captions.position}` : "нет"}. Пакет вкуса: ${prepared.pack ? `${prepared.pack.name} ${prepared.pack.version}` : "нет"}${prepared.graphics.look ? `, стиль ${prepared.graphics.look} (${prepared.pack.looks[prepared.graphics.look].name})` : ""}.`);
-    for (const o of prepared.overlays) console.log(`  ${o.id} ${o.type}${o.component ? `/${o.component}` : ""}: ${fmt(o.programStart)}–${fmt(o.programEnd)} склейки ← ${o.start}–${o.end} исходника  «${o.label}»`);
-    for (const a of prepared.audio) {
-      // The agent's multipliers as written; the linear levels come from the author's settings.
-      const raw = prepared.graphics.audio.find((x) => x.id === a.id) ?? {};
-      const where = a.type === "music" ? `${fmt(a.programStart)}–${fmt(a.programEnd)} склейки ← ${a.start}–${a.end} исходника, громкость ${raw.volume ?? 1}/${raw.pauseVolume ?? 1} от уровня автора (речь/пауза)` : `${fmt(a.programStart)} склейки ← ${a.at} исходника, громкость ${raw.volume ?? 1} от уровня автора`;
-      console.log(`  ${a.id} ${a.type}: ${where}  ${a.file}`);
-    }
-    for (const j of prepared.joins) {
-      if (j.kind !== "punch") { console.log(`  переход ${j.kind}${j.role ? ` (${j.role})` : ""}: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${j.seconds} с; кадр перехода — cutroom gfx still ${j.programAt.toFixed(2)}`); continue; }
-      const close = prepared.framing.find((f) => f.piece === j.a + 1);
-      console.log(`  punch: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${close ? `крупнее в ${close.scale} раза до ${fmt(close.end)}, центр ${close.x}, ${close.y}` : "обратно на общий план"}; кадр — cutroom gfx still ${(j.programAt + 0.1).toFixed(2)}`);
+    const brief = rest.includes("--brief");
+    if (!brief) {
+      for (const o of prepared.overlays) console.log(`  ${o.id} ${o.type}${o.component ? `/${o.component}` : ""}: ${fmt(o.programStart)}–${fmt(o.programEnd)} склейки ← ${o.start}–${o.end} исходника  «${o.label}»`);
+      for (const a of prepared.audio) {
+        // The agent's multipliers as written; the linear levels come from the author's settings.
+        const raw = prepared.graphics.audio.find((x) => x.id === a.id) ?? {};
+        const where = a.type === "music" ? `${fmt(a.programStart)}–${fmt(a.programEnd)} склейки ← ${a.start}–${a.end} исходника, громкость ${raw.volume ?? 1}/${raw.pauseVolume ?? 1} от уровня автора (речь/пауза)` : `${fmt(a.programStart)} склейки ← ${a.at} исходника, громкость ${raw.volume ?? 1} от уровня автора`;
+        console.log(`  ${a.id} ${a.type}: ${where}  ${a.file}`);
+      }
+      for (const j of prepared.joins) {
+        if (j.kind !== "punch") { console.log(`  переход ${j.kind}${j.role ? ` (${j.role})` : ""}: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${j.seconds} с; кадр перехода — cutroom gfx still ${j.programAt.toFixed(2)}`); continue; }
+        const close = prepared.framing.find((f) => f.piece === j.a + 1);
+        console.log(`  punch: стык ${fmt(j.programAt)} склейки ← ${j.at} исходника, ${close ? `крупнее в ${close.scale} раза до ${fmt(close.end)}, центр ${close.x}, ${close.y}` : "обратно на общий план"}; кадр — cutroom gfx still ${(j.programAt + 0.1).toFixed(2)}`);
+      }
     }
     for (const warning of prepared.warnings) console.log(`  ! ${warning}`);
+    if (await exists(path.join(dir, "reference", "motion.json"))) {
+      for (const hint of await referenceMotionHints(dir)) console.log("  ? " + hint);
+    }
     // A clip shorter than its place in the cut ends early and leaves an empty frame.
     const clips = Object.fromEntries((await listClips(dir)).map((c) => [c.name, c]));
     for (const o of prepared.overlays.filter((x) => x.type === "video" && String(x.props.file).startsWith("clips/"))) {
@@ -225,6 +253,7 @@ async function main([command, sub, ...rest]) {
     const sceneReview = await checkScenes(dir, prepared.graphics);
     if (sceneReview.scenes.length) console.log(`\nКарта сцен: ${sceneReview.scenes.length}.`);
     if (sceneReview.problems.length) {
+      if (brief) process.exitCode = 2;
       console.log("\nКарта сцен и текст на экране — исправь:");
       for (const problem of sceneReview.problems) console.log(`  ! ${problem}`);
     } else if (sceneReview.scenes.length) console.log("Текст на экране не повторяет речь.");

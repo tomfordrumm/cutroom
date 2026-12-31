@@ -11,7 +11,7 @@
 // otherwise it waits for the author as a proposal.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { db, now } from "./db.js";
+import { db, ensureColumns, now } from "./db.js";
 import { clean, tokens, validateEntry } from "./dictionary-text.js";
 
 export { applyDictionary, dictionaryMarkdown, packetWithDictionary, whisperPrompt } from "./dictionary-text.js";
@@ -34,9 +34,7 @@ CREATE TABLE IF NOT EXISTS dictionary (
 );
 `);
 // The video whose agent proposed an entry: a shared word has no video_id, but its card lives in that video's chat.
-if (!db.prepare("PRAGMA table_info(dictionary)").all().some((column) => column.name === "origin_video_id")) {
-  db.exec("ALTER TABLE dictionary ADD COLUMN origin_video_id INTEGER");
-}
+ensureColumns("dictionary", { origin_video_id: "INTEGER" });
 
 function row(entry) {
   return {

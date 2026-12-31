@@ -32,6 +32,40 @@ function Media({ kind, props, theme, u, width }: MediaProps) {
       />
     )
 
+  if (full && kind === "video" && transparent && props.matte) {
+    const shift = num(props.hostX, 0) * 100
+    const scale = num(props.hostScale, 1)
+    // A waist-up source already touches both edges. Reframe vertically for
+    // headroom. If the editor needs a small inset, give it a defined silhouette.
+    const drop = num(props.hostDrop, 0) * 100
+    const inset = scale < 1 || shift !== 0
+    // A window can frame the shoulders while hair extends above its top edge.
+    // Crop only the lower edge, keeping the video at its natural aspect ratio.
+    if (props.hostCard === true) {
+      const bottom = (drop + 7) / scale
+      const top = 29
+      const radius = 72 * u
+      return <AbsoluteFill style={{ background: props.backdrop === "clear" ? "transparent" : theme.background, overflow: "hidden" }}>
+        <AbsoluteFill style={{ transformOrigin: "50% 100%", transform: `translate(${shift}%, ${drop}%) scale(${scale})` }}>
+          <div style={{
+            position: "absolute", inset: `${top}% 0 ${bottom}%`, borderRadius: radius,
+            background: `linear-gradient(130deg, color-mix(in srgb, ${theme.accent} 12%, ${theme.card}), color-mix(in srgb, ${theme.accent} 35%, ${theme.card}))`,
+            boxShadow: `0 ${18*u}px ${64*u}px color-mix(in srgb, ${theme.foreground} 14%, transparent)`,
+          }} />
+          <AbsoluteFill style={{ clipPath: `inset(0 0 ${bottom}% round 0 0 ${radius}px ${radius}px)` }}>{element}</AbsoluteFill>
+        </AbsoluteFill>
+      </AbsoluteFill>
+    }
+    return (
+      <AbsoluteFill style={{ background: props.backdrop === "clear" ? "transparent" : theme.background, overflow: "hidden" }}>
+        <AbsoluteFill style={{ transformOrigin: "50% 100%", transform: `translate(${shift}%, ${drop}%) scale(${scale})`,
+          ...(inset ? { borderRadius: "50% 50% 0 0 / 35% 35% 0 0", background: theme.card, overflow: "hidden" } : {}) }}>
+          {element}
+        </AbsoluteFill>
+      </AbsoluteFill>
+    )
+  }
+
   if (full) {
     // Short crossfade in and out; a slow push-in keeps a still picture alive.
     const fade = Math.min(interpolate(frame, [0, 6], [0, 1], clamp), interpolate(frame, [durationInFrames - 6, durationInFrames], [1, 0], clamp))

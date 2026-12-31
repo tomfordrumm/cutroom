@@ -57,7 +57,11 @@ export type Video = {
   usage: Usage
 }
 
+/** Fractions of the visible frame, measured from its top left. */
+export type Region = { x: number; y: number; width: number; height: number }
+
 export type Message = {
+  region: Region | null
   id: number
   version: number | null
   role: "user" | "agent" | "system"
@@ -78,6 +82,7 @@ export type Message = {
 export type Range = { start: number; end: number }
 
 export type Version = {
+  hasReference: boolean
   number: number
   name: string
   createdAt: string
@@ -106,7 +111,8 @@ export type Proposal =
   | { kind: "dictionary"; id: number; version: number | null; status: "proposed" | "accepted" | "rejected"; from: string | null; to: string; scope: "all" | "video"; reason: string | null }
   | { kind: "taste"; id: number; version: number | null; status: "proposed" | "accepted" | "rejected"; text: string; reason: string | null }
 
-export type VideoDetail = Video & { sources: string[]; assets: MediaFile[]; versions: Version[]; messages: Message[]; proposals: Proposal[] }
+export type VisualReference = { kind: "file" | "url"; name: string; duration: number; width: number; height: number; frames: number }
+export type VideoDetail = Video & { reference: VisualReference | null; sources: string[]; assets: MediaFile[]; versions: Version[]; messages: Message[]; proposals: Proposal[] }
 
 export type Segment = { programStart: number; programEnd: number; sourceStart: number; sourceEnd: number }
 export type Word = { start: number; end: number; text: string; source: number }
@@ -231,11 +237,14 @@ export function upload<T = unknown>(url: string, file: File, onProgress: (percen
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open("PUT", url)
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100))
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.floor((e.loaded / e.total) * 100))
     xhr.onload = () => {
-      const body = xhr.responseText ? JSON.parse(xhr.responseText) : {}
-      if (xhr.status < 300) resolve(body as T)
-      else reject(new ApiError(xhr.status, body.error ?? `Ошибка ${xhr.status}`))
+      // A proxy can return an HTML error page for large uploads.
+      let body
+      try { body = xhr.responseText ? JSON.parse(xhr.responseText) : {} }
+      catch { reject(new ApiError(xhr.status, `Неожиданный ответ сервера (${xhr.status})`)); return }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T)
+      else reject(new ApiError(xhr.status, body?.error ?? `Ошибка ${xhr.status}`))
     }
     xhr.onerror = () => reject(new Error("Сеть недоступна"))
     xhr.send(file)
@@ -252,6 +261,7 @@ export const STAGE_LABEL = Object.fromEntries(STAGES) as Record<Stage, string>
 
 /** "0:03.2" for a moment, "0:03.2–0:13.0" for a stretch. */
 export const fmtSpan = (start: number, end?: number | null) => (end != null ? `${fmtTime(start, true)}–${fmtTime(end, true)}` : fmtTime(start, true))
+export const fmtFrame = (t: number) => fmtTime(t) + "." + String(Math.floor(t * 1000 + 1e-6) % 1000).padStart(3, "0")
 export const assetUrl = (videoId: number, name: string) => `/media/videos/${videoId}/assets/${encodeURIComponent(name)}`
 
 export const vname = (n: number) => `v${String(n).padStart(3, "0")}`

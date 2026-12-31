@@ -53,6 +53,8 @@ export type CaptionsSettings = {
   style: "pill" | "plain" | "off"
   /** bottom: above the platform's bottom safe zone; auto: just under the face; center. */
   position: "bottom" | "center" | "auto"
+  /** Derived for plain captions on camera footage with a reference palette. */
+  videoAccent?: string
   wordsPerPage: number
   uppercase: boolean
 }
@@ -156,3 +158,25 @@ export type OverlayProps<P = Record<string, unknown>> = {
   width: number
   height: number
 }
+
+/** One continuous silent VP9 layer from cutroom matte, in source seconds.
+ * top is the highest foreground row as a fraction of the source height. */
+export type PresenterMatte = {
+  start: number
+  end: number
+  fps: number
+  frames: number
+  top?: number
+  usable?: boolean
+}
+
+export type DepthProps = {
+  src: string
+  matte: PresenterMatte
+  text: string
+  /** Seconds from the layer start to the fully legible hold. */
+  at?: number
+} & (
+  | { depth: "headline" }
+  | { depth: "flyby"; icon?: "mail" | "job" | "check" | "search"; direction?: "left" | "right" }
+)

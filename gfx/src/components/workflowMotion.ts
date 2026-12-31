@@ -29,6 +29,7 @@ export type WorkflowAction = {
   body?: string
   text?: string
   button?: string
+  lift?: boolean
   portrait?: boolean
   sources?: string[]
   highlights?: string[]

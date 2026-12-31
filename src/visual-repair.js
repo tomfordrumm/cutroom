@@ -26,33 +26,37 @@ const round = seconds=>Number(seconds.toFixed(5));
 export function fixTiming(layer,fps,changes) {
   if (layer.props.step !== "compose") return;
   const items = layer.props.rows.flat();
-  const duration = (layer.to-layer.from)/fps;
-  // Leave 0.6s at full opacity after the 0.24s entrance. Only advance a
-  // nearby reveal, never across an earlier beat, or outside this action.
-  const latest = Math.floor((duration-0.84)*fps)/fps;
-  const starts = items.map(i=>i.at ?? 0);
-  for (const [index,item] of items.entries()) {
-    const set = (key,value) => {
-      const next = round(value);
-      if (next === item[key]) return;
-      changes.push({id:layer.id,item:item.id ?? index,key,before:item[key],after:next});
-      item[key] = next;
-    };
-    const at = starts[index];
-    if (at > 0 && duration-at < 0.6 && latest >= 0 && at-latest <= 0.7 &&
-        !starts.some(s=>s<at && s>=latest)) {
-      set("at",latest);
-      for (const key of ["markAt","focusAt"]) {
-        if (item[key] >= at && item[key]-at <= 0.24) set(key,latest+(item[key]-at));
-      }
-    }
-    for (const key of ["markAt","focusAt"]) {
-      const time = item[key];
-      if (time === undefined || time*fps < layer.to-layer.from-1) continue;
-      const stop = Math.floor((duration-0.4)*fps)/fps;
-      if (stop >= (item.at ?? 0) && time-stop <= 0.7) set(key,stop);
-    }
-  }
+  const length = layer.to-layer.from;
+  const beats = items.flatMap((item,index)=>["at","markAt","focusAt"]
+    .filter(key=>Number.isFinite(item[key])).map(key=>({item,index,key,time:item[key]})));
+  const move = ({item,index,key,time},target) => {
+    const after = round(target);
+    changes.push({id:layer.id,item:item.id ?? index,key,before:time,after,
+      programBefore:round(layer.from/fps+time),programAfter:round(layer.from/fps+after)});
+    item[key] = after;
+  };
+  // Move only the last entrance group, including any attached marks and
+  // focus pulses. Don't split a simultaneous beat or cross another cue.
+  const at = Math.max(...items.map(i=>i.at ?? 0));
+  const latest = round((length-Math.ceil(.24*fps)-Math.ceil(.6*fps))/fps);
+  const group = beats.filter(b=>b.item.at===at && b.time<=at+.24);
+  const end = Math.max(...group.map(b=>b.time));
+  const blocked = beats.some(b=>!group.includes(b) && b.time<=end &&
+    Math.round(b.time*fps)>=Math.round(latest*fps));
+  if (latest>0 && at>latest && at-latest<=.7 && !blocked)
+    for (const beat of group) move(beat,latest+(beat.time-at));
+
+  // Measure again after the entrance moved. A mark needs .36 s and a
+  // completed frame. A focus pulse is elastic, rescue only a lost one.
+  const stop = round((length-Math.ceil(.36*fps)-1)/fps);
+  if (stop<=0) return;
+  for (const beat of beats) beat.time = beat.item[beat.key];
+  const late = beats.filter(b=>b.time>stop &&
+    (b.key==="markAt" || (b.key==="focusAt" && b.time*fps>=length-1)));
+  const first = Math.min(...late.map(b=>b.time));
+  if (first-stop>.7 || beats.some(b=>Math.round(b.time*fps)>=Math.round(stop*fps) &&
+      (b.time<first || (b.time===first && !late.includes(b))))) return;
+  for (const beat of late) if (beat.time===first) move(beat,stop);
 }
 
 function reviewCases(scope,plan,layers,issues) {

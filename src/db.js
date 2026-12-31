@@ -7,9 +7,21 @@ import { config } from "./config.js";
 
 mkdirSync(path.dirname(config.paths.db), { recursive: true });
 export const db = new DatabaseSync(config.paths.db);
-// busy_timeout first: switching to WAL takes a lock too, and the agent's `cutroom`
-// commands open the database next to the worker.
-db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+const busyMs = 5000;
+db.exec(`PRAGMA busy_timeout = ${busyMs}; PRAGMA foreign_keys = ON;`);
+// Concurrent first opens can both hold a read lock. SQLite may reject the
+// upgrade to WAL immediately (SQLITE_BUSY), bypassing busy_timeout.
+const deadline = performance.now() + busyMs;
+for (;;) {
+  try {
+    db.exec("PRAGMA journal_mode = WAL");
+    break;
+  } catch (error) {
+    if (error.errcode !== 5 || performance.now() >= deadline) throw error;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+}
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS videos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -52,26 +64,33 @@ CREATE TABLE IF NOT EXISTS settings (
 // Every poll of the board and of a video looks its rows up by video.
 db.exec("CREATE INDEX IF NOT EXISTS messages_video ON messages(video_id, id); CREATE INDEX IF NOT EXISTS jobs_video ON jobs(video_id, id);");
 
-// Comments pinned to a moment or a stretch of a version: program time (what the
-// author watched), source time (what the agent edits) and the words spoken there.
-// A stretch also has an end; a point comment leaves the end columns empty.
-// `attachments` is a JSON list of file names in the video's assets/ folder.
-const messageColumns = db.prepare("PRAGMA table_info(messages)").all().map((column) => column.name);
-for (const [name, type] of [
-  ["ref_version", "INTEGER"], ["at_seconds", "REAL"], ["source_seconds", "REAL"], ["context", "TEXT"],
-  ["end_seconds", "REAL"], ["source_end_seconds", "REAL"], ["attachments", "TEXT"],
-]) {
-  if (!messageColumns.includes(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+// Only internal schema literals. Avoid a write lock on an up-to-date database.
+// After waiting for another CLI or the worker, check again under the write lock.
+export function ensureColumns(table, columns) {
+  const missing = () => {
+    const names = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name));
+    return Object.entries(columns).filter(([name]) => !names.has(name));
+  };
+  if (!missing().length) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const [name, type] of missing()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
-// A job paused at the agent's usage limit (status 'paused') keeps in `resume`
-// what it needs to continue: its version, the agent's session, the reset time.
-const jobColumns = db.prepare("PRAGMA table_info(jobs)").all().map((column) => column.name);
-if (!jobColumns.includes("resume")) db.exec("ALTER TABLE jobs ADD COLUMN resume TEXT");
-
-// An archived video (`archived_at` set) is off the board; it shows under "Архив".
-const videoColumns = db.prepare("PRAGMA table_info(videos)").all().map((column) => column.name);
-if (!videoColumns.includes("archived_at")) db.exec("ALTER TABLE videos ADD COLUMN archived_at TEXT");
+// Program and source times, spoken context and optional end of a stretch.
+// Attachments and the rectangle in preview-frame coordinates are JSON.
+ensureColumns("messages", {
+  ref_version: "INTEGER", at_seconds: "REAL", source_seconds: "REAL", context: "TEXT",
+  end_seconds: "REAL", source_end_seconds: "REAL", attachments: "TEXT", region: "TEXT",
+});
+// A paused job keeps its version, agent session and reset time.
+ensureColumns("jobs", { resume: "TEXT" });
+ensureColumns("videos", { archived_at: "TEXT" });
 
 export const now = () => new Date().toISOString();
 
@@ -97,10 +116,11 @@ export function updateVideo(id, fields) {
 }
 
 export function addMessage(videoId, role, body, version = null, pin = {}, attachments = []) {
-  db.prepare(`INSERT INTO messages (video_id, version, role, body, created_at, ref_version, at_seconds, source_seconds, context, end_seconds, source_end_seconds, attachments)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  db.prepare(`INSERT INTO messages (video_id, version, role, body, created_at, ref_version, at_seconds, source_seconds, context, end_seconds, source_end_seconds, attachments, region)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(videoId, version, role, body, now(), pin.refVersion ?? null, pin.atSeconds ?? null, pin.sourceSeconds ?? null, pin.context ?? null,
-      pin.endSeconds ?? null, pin.sourceEndSeconds ?? null, attachments.length ? JSON.stringify(attachments) : null);
+      pin.endSeconds ?? null, pin.sourceEndSeconds ?? null, attachments.length ? JSON.stringify(attachments) : null,
+      pin.region ? JSON.stringify(pin.region) : null);
 }
 
 /** File names a message has attached, from its JSON column. */

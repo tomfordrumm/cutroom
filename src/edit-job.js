@@ -23,10 +23,12 @@ import { keepsToSeconds, renderVideo } from "@openroughcut/core/render-video.js"
 import { renderPieces } from "@openroughcut/core/render-pieces.js";
 import { renderAudio } from "@openroughcut/core/render-audio.js";
 import { run } from "@openroughcut/core/process.js";
+import { learnedLibrary } from "./taste-learning.js";
+import { withLearnedMotions } from "./motion-learning.js";
 import { writeVisualContext } from "./visual-context.js";
 import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
 import { materializeVisual, correction } from "./visual-plan.js";
-import { autoReview, screenReview } from "./full-review.js";
+import { autoReview, screenReview, screenDefects } from "./full-review.js";
 import { currentReview } from "./review-key.js";
 import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
@@ -51,6 +53,8 @@ import { jobConcurrency, whisperThreads } from "./queue.js";
 import { recordRun } from "./usage.js";
 import { measureSilences, settleSilences, silencesMarkdown, storedSilences } from "./silences.js";
 import { listSources } from "./sources.js";
+import { snapshotReference } from "./reference.js";
+import { STYLE_FILE, prepareReferenceInput, checkReferenceStyle } from "./reference-style.js";
 import { ensureWaveform, programRangeToSource, versionTimeline } from "./timeline.js";
 import { WORD_CUTS_VERSION, wordCutsMarkdown } from "./word-cuts.js";
 
@@ -356,12 +360,22 @@ function scopedPrompt(scope) {
   return scope ? "Прочитай visual-context.md один раз. В нём всё для визуальной правки. Сразу запиши visual.json с полем reply, проверка и reply.md за worker. Не ищи дополнительные файлы без необходимости." : null;
 }
 
-async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts, faces, pack, sourcePath, previous, comments, agent, dictionary, materials }) {
+async function writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts, faces, pack, sourcePath, previous, comments, agent, dictionary, materials, reference }) {
   const scoped = previous?.mode === "visual";
-  const instructions = await readFile(path.join(config.paths.instructions, scoped ? "visual.md" : "AGENTS.md"), "utf8");
+  const first = !previous && agent !== "none";
+  let instructions = await readFile(path.join(config.paths.instructions, scoped ? "visual.md" : first ? "first-edit.md" : "AGENTS.md"), "utf8");
+  if (reference && !scoped) instructions += "\nДля этого монтажа дополнительно разрешено и необходимо писать reference-style.json. Сверяйся с приложенным образцом и заданием даже при исправлении ошибок. Сохрани его динамику и композицию при соблюдении правок автора. Файлы reference/ только для чтения.\n";
   await writeFile(path.join(dir, "AGENTS.md"), instructions);
   await writeFile(path.join(dir, "CLAUDE.md"), instructions);
-  await writeFile(path.join(dir, "taste.md"), (await readText(path.join(config.paths.taste, "profile.md"))) || "Профиль вкуса пока пуст.\n");
+  const profile = await readText(path.join(config.paths.taste, "profile.md")) || "Профиль вкуса пока пуст.\n";
+  const learning = { video, media, pack, packet, comments, profile, reference, revision: !first };
+  // Only fresh full edits can reuse movements. Revisions keep the user's feedback
+  // without suggesting a replacement for the existing animation.
+  const learned = agent !== "none" && !scoped ? await learnedLibrary(learning) : null;
+  const library = first ? await withLearnedMotions(learned, learning) : learned;
+  const recipes = library?.templates.length ? "\nШаблоны этих действий в recipes.json. Заполни все поля в фигурных скобках материалом этого ролика, задай свои id, start и end.\n" : "";
+  if (recipes) await writeJson(path.join(dir, "recipes.json"), library.templates);
+  await writeFile(path.join(dir, "taste.md"), profile + (library?.text ?? "") + recipes);
   await writeJson(path.join(dir, "review.json"), packet);
   await writeFile(path.join(dir, "transcript.md"), transcriptMarkdown(packet, sounds, silences, settings, wordCuts));
   if (faces) await writeJson(path.join(dir, "faces.json"), faces);
@@ -372,6 +386,7 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
   const guides = (await readdir(path.join(config.paths.instructions, "guide")).catch(() => [])).filter((name) => name.endsWith(".md"));
   if (guides.length) {
     await mkdir(path.join(dir, "guide"), { recursive: true });
+    if (first) await copyFile(path.join(config.paths.instructions, "AGENTS.md"), path.join(dir, "guide", "editor.md"));
     for (const name of guides) await copyFile(path.join(config.paths.instructions, "guide", name), path.join(dir, "guide", name));
   }
   await writeFile(path.join(dir, "dictionary.md"), dictionaryMarkdown(dictionary.entries, dictionary.applied, dictionary.prompt));
@@ -382,6 +397,7 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
     comments,
     source: { path: sourcePath, durationSeconds: media.duration, width: media.width, height: media.height, frameRate: media.frameRate },
     previousVersion: previous,
+    reference,
     assets: materials.assets.map(({ name, kind, duration, width, height }) => ({ file: `assets/${name}`, kind, duration, width, height })),
     defaultMusic: materials.defaultMusic ? `library/music/${materials.defaultMusic}` : null,
     agent,
@@ -396,6 +412,7 @@ async function writeAgentContext(video, dir, { packet, media, sounds, silences, 
       dictionary: "dictionary.json",
       remember: "remember.json",
       critique: "critique.md",
+      referenceStyle: reference ? STYLE_FILE : undefined,
     },
     decisionsTemplate: scoped ? undefined : { format: DECISIONS_FORMAT, review: "review.json", keep: [], remove: [], cut: [], notes: "" },
   });
@@ -492,6 +509,9 @@ export async function commentsFor(videoId, number) {
         const timeline = await timelineOf(row.ref_version);
         if (timeline) comment.at.sourceRanges = programRangeToSource(timeline.segments, row.at_seconds, row.end_seconds);
       }
+      if (row.region) {
+        comment.at.region = { ...JSON.parse(row.region), units: "fraction of preview frame", origin: "top left" };
+      }
       comment.at.words = row.context;
     }
     const files = [];
@@ -528,10 +548,20 @@ export async function runEditJob(job, { signal }) {
   signal.addEventListener("abort", () => { stopCutRender(dir).catch(() => {}); }, { once: true });
   updateJob(job.id, { version: number });
 
+  // A paused run keeps both its editor and the version's frozen reference.
+  const agent = resume?.agent ?? getSetting("agent", "none");
+  const snapshot = resume ? resume.reference : await snapshotReference(video.id, dir);
+  if (snapshot && agent === "none") throw new Error("Для монтажа по референсу подключите Codex или Claude Code в настройках агента или удалите референс.");
+
   // Pending comments belong to this version's request from now on; ones left during a pause go to the next.
   if (!resume) db.prepare("UPDATE messages SET version = ? WHERE video_id = ? AND role = 'user' AND version IS NULL").run(number, video.id);
   const comments = await commentsFor(video.id, number);
   const scope = await visualScope(video, comments);
+  const input = await prepareReferenceInput(dir, snapshot, {
+    scoped: Boolean(scope), resume: Boolean(resume),
+    previousDir: video.latest_version ? path.join(videoDir(video.id), "versions", versionName(video.latest_version)) : null,
+  });
+  const reference = input?.reference;
 
   const prepared = await prepareAnalysis(video.id, sourcePath, { signal, step, frozen: scope?.context });
   const { media, sounds, silences, faces, fingerprint, settings } = prepared;
@@ -558,8 +588,6 @@ export async function runEditJob(job, { signal }) {
     await writeJson(path.join(dir, "context.json"), context);
   }
 
-  // The agent of the paused run: its session belongs to that CLI.
-  const agent = resume?.agent ?? getSetting("agent", "none");
   let packInfo;
   if (resume) {
     const pack = await versionPack(dir);
@@ -572,7 +600,7 @@ export async function runEditJob(job, { signal }) {
     const pack = await versionPack(dir);
     if (scope) packInfo = pack ? { id: pack.id, name: pack.name, version: pack.version } : null;
     const materials = await materialsFor(video.id);
-    await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts: context.wordCuts, faces, pack, sourcePath, previous, comments, agent, materials, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
+    await writeAgentContext(video, dir, { packet, media, sounds, silences, settings, wordCuts: context.wordCuts, faces, pack, sourcePath, previous, comments, agent, materials, reference, dictionary: { entries, applied, prompt: whisperPrompt(entries) } });
     if (scope) await writeVisualContext(dir, scope.timeline);
   }
 
@@ -595,7 +623,7 @@ export async function runEditJob(job, { signal }) {
     const logPath = path.join(dir, "agent.log");
     // Both agents load AGENTS.md (CLAUDE.md) into their context themselves: asking
     // to read it made them cat 43 KB again, carried through every later call.
-    const basePrompt = scopedPrompt(scope) ?? "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Выполни cutroom gfx check. Полный обзор кадров и проверку стыков выполняет worker после ответа. Не запускай сам review, не перечитывай листы. Заверши critique.md и reply.md.";
+    const basePrompt = scopedPrompt(scope) ?? "Ты монтажёр в Cutroom. Твои инструкции из AGENTS.md уже загружены, не перечитывай этот файл. Выполни задачу из request.json. Работай только в текущей папке. Выполни cutroom gfx check --brief. Полный обзор кадров и проверку стыков выполняет worker после ответа. Не запускай сам review, не перечитывай листы. Заверши critique.md и reply.md.";
     // A resumed session knows the task; a run that never got one starts it as usual.
     let prompt = !resume ? basePrompt : resume.sessionId ? `${RESUME_PROMPT}\n\n${resume.prompt === basePrompt ? "" : resume.prompt}`.trim() : resume.prompt ?? basePrompt;
     const { model, effort } = normalizeAgentModels(getSetting("agentModels", {}))[agent];
@@ -632,13 +660,17 @@ export async function runEditJob(job, { signal }) {
       const runStarted = now();
       const run = (options) => runAgent(agent, {
         cwd: dir, logPath, signal, model, effort, managedReview: !scope, ...options,
+        ...(input && (!options.resume || !resume?.usage?.outputTokens) && {
+          imageFile: input.imageFile,
+          prompt: options.prompt + "\n\n" + (attempt === 1 ? input.prompt : input.correction),
+        }),
         onActivity: (activity) => step("agent", `${AGENT_LABELS[agent]}: ${activity}`),
       });
       let result = await run({ prompt, resume: session });
       // A session the CLI no longer has (signed in again, its files gone): start the attempt afresh in the same folder.
       if (session && !result.limit && result.exitCode !== 0 && !(result.usage?.outputTokens > 0)) {
         session = null;
-        if (resume && prompt.startsWith(RESUME_PROMPT)) prompt = basePrompt;
+        if (resume && prompt.startsWith(RESUME_PROMPT)) prompt = input ? resume.prompt ?? basePrompt : basePrompt;
         result = await run({ prompt, resume: null });
       }
       const sessionId = result.sessionId ?? session;
@@ -653,7 +685,7 @@ export async function runEditJob(job, { signal }) {
       if (result.limit) {
         const worked = (agentRun.usage?.outputTokens ?? 0) > 0;
         throw new LimitPause(limitMessage(AGENT_LABELS[agent], result.limit, { worked }), {
-          version: number, agent, sessionId, attempt, prompt, agentStarted, decisionUsed, usage: agentRun.usage, limit: result.limit,
+          version: number, agent, sessionId, attempt, prompt, agentStarted, decisionUsed, reference, usage: agentRun.usage, limit: result.limit,
         });
       }
       try {
@@ -679,6 +711,7 @@ export async function runEditJob(job, { signal }) {
       const reviewFirst = await readGraphics(dir);
       if (attempt === 1 && !reviewFirst) {
         const { problems } = await sceneCheck(dir, media.duration);
+        if (reference && !scope) problems.push(...(await checkReferenceStyle(dir, reference)).problems);
         if (problems.length) {
           prompt = basePrompt + "\nИсправь карту сцен и проверку по задачам. " + problems.join("\n");
           continue;
@@ -713,15 +746,17 @@ export async function runEditJob(job, { signal }) {
         const slides = weakTransitions(review.transitions);
         const defects = [];
         if (!scope) {
+          if (reference) {
+            audit.reference = await checkReferenceStyle(dir, reference, { placed: await readJson(path.join(dir, "graphics.placed.json")) });
+            defects.push(...audit.reference.problems);
+          }
           const map = await readScenes(dir).catch(()=>null);
           audit.screen = await screenReview(dir,review,Array.isArray(map)?map:map?.scenes ?? [],
             decisionUsed ? undefined : decide,signal).catch(error=>{
               signal.throwIfAborted();
               return {status:"unavailable",error:error.message.slice(0,180)};
             });
-          for (const d of audit.screen.decisions ?? []) {
-            if (d.code!=="pass" && d.code!=="unsure") defects.push(d.id+": "+d.reason);
-          }
+          defects.push(...screenDefects(audit.screen));
           audit.defects = defects;
           audit.layout = review.status;
           audit.problems = [...sceneProblems,...slides];
@@ -741,7 +776,7 @@ export async function runEditJob(job, { signal }) {
           if (attempt === 2) break;
           prompt = [
             "Точечная коррекция готовой версии. Прочитай только указанные сцены и нужные фрагменты файлов. Остальные сцены, речь, склейку, музыку и стиль сохрани.",
-            layout, ...sceneProblems, ...slides, ...defects,
+            ...defects, layout, ...sceneProblems, ...slides,
             "Исправь только подтверждённые дефекты. Сверь gfx check, обнови critique.md и reply.md. Не запускай review и не пересматривай все кадры. Worker проверит сам.",
           ].filter(Boolean).join("\n").slice(0,4500);
           passedReview = null; // Another attempt can change layout even for a text-only failure.
@@ -817,6 +852,7 @@ export async function runEditJob(job, { signal }) {
   await writeJson(path.join(dir, "out", "report.json"), report);
 
   const placed = graphicsResult ? await readJson(path.join(dir, "graphics.placed.json")) : null;
+  const referenceCheck = reference && !scope ? await checkReferenceStyle(dir, reference, { placed }) : undefined;
   const sceneResult = (graphicsResult || await exists(path.join(dir, "scenes.json"))) ? await sceneCheck(dir, media.duration) : null;
   // What actually sounds after the cut (an effect on a cut moment is dropped with a warning).
   if (placed?.audio) soundSummary = soundNote(placed.audio);
@@ -853,6 +889,7 @@ export async function runEditJob(job, { signal }) {
     agent,
     agentRun,
     fullChecks: fullChecks.length ? fullChecks : undefined,
+    referenceCheck,
     visualChecks: scope ? visualChecks : undefined,
     visualScenes: scope ? [...scope.targets] : undefined,
     stageUsage: agentRun ? await stageUsage(path.join(dir, "agent.log")).catch(() => null) : null,
@@ -893,7 +930,8 @@ export async function runEditJob(job, { signal }) {
   ].join(", ");
   const summary = `Версия ${name}: ${timeline.duration.toFixed(1)} с из ${media.duration.toFixed(1)} с, вырезано ${Math.max(0, media.duration - timeline.duration).toFixed(1)} с. Распознавание: ${prepared.asr.model}.${extras}${packInfo ? ` Пакет: ${packInfo.name}.` : ""}${warnings}${layoutNote}${transitionIssues.length ? "\n" + transitionIssues.join("\n") : ""}${sceneNote}${dictionaryNote}`;
   addMessage(video.id, "agent", answer.reply || "Готово.", number);
-  addMessage(video.id, "system", summary + (screenNote ? "\nПроверить при просмотре: "+screenNote : ""), number);
+  const referenceNote = referenceCheck?.problems.length ? "\nСверить с референсом: " + referenceCheck.problems.slice(0, 3).join(" ") : "";
+  addMessage(video.id, "system", summary + (screenNote ? "\nПроверить при просмотре: "+screenNote : "") + referenceNote, number);
   updateVideo(video.id, { stage: "review", latest_version: number });
 }
 

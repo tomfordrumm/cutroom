@@ -31,7 +31,7 @@ import { sourceRangeToProgram } from "./timeline.js";
 import { loadVersion } from "./cut.js";
 import { isFullFrame } from "./graphics.js";
 import { versionPack } from "./packs.js";
-import { MAX_WORDS, SCENES_FORMAT, reviewDirection, isReadingScene } from "./direction.js";
+import { MAX_WORDS, SCENES_FORMAT, reviewDirection, isReadingScene, readingWords } from "./direction.js";
 
 export { MAX_WORDS, SCENES_FORMAT };
 const LEGACY_FORMAT = "cutroom-scenes-v1";
@@ -96,6 +96,12 @@ export async function readScenes(dir) {
 export function overlayText(overlay) {
   const props = overlay.props ?? {};
   const messages = overlay.type === "chat" && Array.isArray(props.messages) ? props.messages.map((m) => clean(m?.text)).filter(Boolean) : [];
+  if (["custom", "pack"].includes(overlay.type) && overlay.component === "WordShift")
+    messages.push(...[props.line, props.before, props.after].filter(t => typeof t === "string" && t.trim()).map(clean));
+  if (overlay.type === "custom" && overlay.component === "FocusSlot")
+    messages.push(...[...(Array.isArray(props.groups) ? props.groups : []),props.query].filter(t => typeof t === "string" && t.trim()).map(clean));
+  if (overlay.type === "custom" && overlay.component === "DualGauge")
+    messages.push(...[props.beforeLabel ?? "Было",props.afterLabel ?? "Стало"].filter(t => typeof t === "string").map(clean));
   if (overlay.type === "workflow") messages.push(...compositionText(props));
   if (overlay.type === "workflow" && Array.isArray(props.names)) messages.push(...props.names);
   if (overlay.type === "workflow" && props.button) messages.push(clean(props.button));
@@ -310,7 +316,7 @@ export function reviewScenes({ graphics, scenes: raw, speech, custom = [], pack 
     // A chat's messages are the interface itself: they count for the retelling check, not for the budget.
     const chatLines = new Set(overlays.filter((o) => o.type === "chat").flatMap((o) => (o.props?.messages ?? []).map((m) => clean(m?.text))));
     const own = [...new Set([...scene.text.filter((t) => !chatLines.has(t)), ...overlays.flatMap(budgetText)])];
-    const count = own.reduce((sum, text) => sum + words(text).length, 0);
+    const count = own.reduce((sum, text) => sum + readingWords(text), 0);
     if (reading && count > MAX_WORDS) {
       const range = timeline && sourceRangeToProgram(timeline.segments, scene.start, scene.end);
       const seconds = range ? range.end - range.start : scene.end - scene.start;
