@@ -3,7 +3,8 @@
 // pieces play at once, the left one into its tail handle and the right one from
 // its head handle, like a dissolve in an editor. The pieces are silent: the
 // voice is one track (MainProps.audioUrl), so sync never depends on them.
-import { AbsoluteFill, OffthreadVideo, Sequence } from "remotion"
+import { AbsoluteFill, Sequence } from "remotion"
+import { BaseVideo } from "./BaseVideo"
 import { isShaderKind } from "../library/shader-cuts"
 import { Transition } from "../library/transitions"
 import { ShaderCut } from "./ShaderCut"
@@ -13,7 +14,7 @@ const fill = { width: "100%", height: "100%", objectFit: "cover" } as const
 
 /** A piece whose local frame 0 is composition frame `at`, closer when a punch cut framed it so. */
 function Clip({ piece, at, shot }: { piece: VideoPiece; at: number; shot?: Framing }) {
-  const video = <OffthreadVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} />
+  const video = <BaseVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} />
   if (!shot) return video
   return <AbsoluteFill style={{ transform: `scale(${shot.scale})`, transformOrigin: `${shot.x * 100}% ${shot.y * 100}%` }}>{video}</AbsoluteFill>
 }

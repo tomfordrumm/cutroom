@@ -1,6 +1,7 @@
 """Stream a local shot into a straight-alpha VP9 clip and a matching inspection mask."""
 import argparse
 import json
+import os
 import signal
 import subprocess as sp
 import time
@@ -89,6 +90,8 @@ class MatteBudget:
         self.deadline = started + seconds
         self.last = None
         self.slow = False
+        self.pair_start = None
+        self.slow_pair = False
 
     def overrun(self, done, now):
         if done < 3 or self.frames - done < 30:
@@ -100,11 +103,23 @@ class MatteBudget:
         if now - start < 30 or done - count < 10:
             return False
         self.last = (done, now)
-        remaining = (self.frames - done) * (now - start) / (done - count)
-        # Allow for contention easing during the rest of the shot.
-        slow = remaining > 1.3 * (self.deadline - now)
+
+        def too_slow(first, since):
+            remaining = (self.frames - done) * (now - since) / (done - first)
+            return remaining > 1.3 * (self.deadline - now)
+
+        slow = too_slow(count, start)
         stop = slow and self.slow
         self.slow = slow
+        # Alternating contention can reset every other sample. Check the same
+        # forecast on disjoint pairs, so one stall cannot count twice.
+        if self.pair_start is None:
+            self.pair_start = (count, start)
+        else:
+            slow_pair = too_slow(*self.pair_start)
+            stop = stop or (slow_pair and self.slow_pair)
+            self.slow_pair = slow_pair
+            self.pair_start = None
         return stop
 
 
@@ -172,6 +187,7 @@ def process(args, **opts):
 
 
 def run(args):
+    owner = os.getppid()
     budget = MatteBudget(args.frames, args.budget, time.monotonic()) if args.budget else None
     cv2.setNumThreads(1)
     portrait = Portrait(args)
@@ -190,6 +206,9 @@ def run(args):
     rgba = np.empty((h, w, 4), dtype=np.uint8)
     with process(decoder, stdout=sp.PIPE) as dec, process(encoder, stdin=sp.PIPE) as enc:
         for index in range(args.frames):
+            # A cancelled CLI may disappear without signalling its subprocess.
+            if budget and os.getppid() != owner:
+                raise SystemExit("Расчёт маски остановлен: родительский процесс завершён.")
             data = dec.stdout.read(w * h * 3)
             if len(data) != w * h * 3:
                 raise RuntimeError(f"Short source: decoded {index} of {args.frames} frames")

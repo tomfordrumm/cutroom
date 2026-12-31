@@ -29,6 +29,8 @@ import { writeVisualContext } from "./visual-context.js";
 import { visualScope, assertVisual, checkTimeline, seedVisual } from "./visual-revision.js";
 import { materializeVisual, correction } from "./visual-plan.js";
 import { autoReview, screenReview, screenDefects } from "./full-review.js";
+import { transitionFeedback } from "./transition-feedback.js";
+import { sceneOverview } from "./scene-overview.js";
 import { currentReview } from "./review-key.js";
 import { stageUsage } from "./stage-usage.js";
 import { imagesSnapshot } from "./images.js";
@@ -774,9 +776,12 @@ export async function runEditJob(job, { signal }) {
           // One bounded handoff. A failed second pass remains visible to
           // the author, without a third edit or another paid critic.
           if (attempt === 2) break;
+          const overview = !video.latest_version ? await sceneOverview(dir, review, audit.screen, signal) : "";
           prompt = [
-            "Точечная коррекция готовой версии. Прочитай только указанные сцены и нужные фрагменты файлов. Остальные сцены, речь, склейку, музыку и стиль сохрани.",
-            ...defects, layout, ...sceneProblems, ...slides,
+            overview ? "Точечная коррекция первого монтажа. Сохрани речь, склейку, музыку, стиль и все сцены без дефектов." :
+              "Точечная коррекция готовой версии. Прочитай только указанные сцены и нужные фрагменты файлов. Остальные сцены, речь, склейку, музыку и стиль сохрани.",
+            overview,
+            ...defects, layout, ...sceneProblems, ...transitionFeedback(slides),
             "Исправь только подтверждённые дефекты. Сверь gfx check, обнови critique.md и reply.md. Не запускай review и не пересматривай все кадры. Worker проверит сам.",
           ].filter(Boolean).join("\n").slice(0,4500);
           passedReview = null; // Another attempt can change layout even for a text-only failure.

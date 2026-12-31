@@ -1,8 +1,9 @@
 // Author's materials in the frame: a picture or a video clip, full frame or as
 // a card in a zone. The worker puts the file's URL into props.src.
 import { AbsoluteFill, Img, interpolate, OffthreadVideo, useCurrentFrame, useVideoConfig } from "remotion"
-import { useLayout, useZoneStyle } from "../layout"
+import { useLayout, useOverlay, useZoneStyle } from "../layout"
 import { clamp, useEnterExit } from "../motion"
+import { fullMediaOpacity } from "./fullMediaOpacity"
 import type { OverlayProps } from "../types"
 
 const num = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
@@ -13,6 +14,7 @@ function Media({ kind, props, theme, u, width }: MediaProps) {
   const frame = useCurrentFrame()
   const { fps, durationInFrames } = useVideoConfig()
   const layout = useLayout()
+  const overlay = useOverlay()
   const src = String(props.src ?? "")
   const full = (props.position ?? "full") === "full"
   const fit = props.fit === "contain" ? "contain" : "cover"
@@ -67,11 +69,10 @@ function Media({ kind, props, theme, u, width }: MediaProps) {
   }
 
   if (full) {
-    // Short crossfade in and out; a slow push-in keeps a still picture alive.
-    const fade = Math.min(interpolate(frame, [0, 6], [0, 1], clamp), interpolate(frame, [durationInFrames - 6, durationInFrames], [1, 0], clamp))
+    const fade = fullMediaOpacity(kind, props, frame, durationInFrames, overlay)
     const push = kind === "image" && props.motion !== "none" ? interpolate(frame, [0, durationInFrames], [1, 1.06], clamp) : 1
     return (
-      <AbsoluteFill style={{ background: transparent ? "transparent" : fit === "contain" ? theme.background : "#000", opacity: transparent || (kind === "video" && props.presenter === true) ? 1 : fade }}>
+      <AbsoluteFill style={{ background: transparent ? "transparent" : fit === "contain" ? theme.background : "#000", opacity: fade }}>
         <AbsoluteFill style={{ transform: `scale(${push})` }}>{element}</AbsoluteFill>
       </AbsoluteFill>
     )

@@ -4,7 +4,8 @@
 // waits for both frames before it takes the picture, so the last redraw is the
 // one with both current frames. Without WebGL the join falls back to a dissolve.
 import { useCallback, useLayoutEffect, useRef, useState } from "react"
-import { AbsoluteFill, OffthreadVideo, useCurrentFrame, useVideoConfig } from "remotion"
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion"
+import { BaseVideo } from "./BaseVideo"
 import { useStage } from "../library/common"
 import { SHADER_CUTS, type ShaderKind } from "../library/shader-cuts"
 import { Transition, type Direction } from "../library/transitions"
@@ -130,7 +131,7 @@ export function ShaderCut({ kind, a, b, at, length, direction = "left", seed, x 
   const onTo = useCallback((img: CanvasImageSource) => { frames.current[1] = img as HTMLImageElement; draw() }, [draw])
 
   const clip = (piece: VideoPiece, onVideoFrame?: (img: CanvasImageSource) => void) => (
-    <OffthreadVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} onVideoFrame={onVideoFrame} />
+    <BaseVideo muted src={piece.url} trimBefore={Math.max(0, Math.round(piece.offset + at))} style={fill} onVideoFrame={onVideoFrame} />
   )
   if (failed) {
     return <Transition kind="dissolve" from={clip(a)} to={clip(b)} start={0} end={length} />

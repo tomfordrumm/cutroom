@@ -1,8 +1,11 @@
 """Model-independent regression fixtures for the alpha support filter."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+from tools import matte
 from tools.matte import MatteBudget, inference_size, suppress_trails
 
 
@@ -28,6 +31,41 @@ class MatteWork(unittest.TestCase):
         budget = MatteBudget(1518, 1800, 0)
         for done, elapsed in [(3, 5), (18, 35), (70, 65), (85, 95), (125, 125), (1490, 1799)]:
             self.assertFalse(budget.overrun(done, elapsed))
+
+    def test_slow_pairs_do_not_double_count_a_single_stall(self):
+        for speeds in ([4, 50, 4, 4], [50, 4, 4, 4], [4, 11, 4, 11]):
+            with self.subTest(speeds=speeds):
+                budget = MatteBudget(226, 1800, 0)
+                now = 12
+                self.assertFalse(budget.overrun(3, now))
+                for n, seconds in enumerate(speeds, start=1):
+                    now += seconds * 10
+                    self.assertFalse(budget.overrun(3 + 10 * n, now))
+
+    def test_full_size_loop_aborts_both_codecs_on_overrun_or_lost_owner(self):
+        args = SimpleNamespace(quality="full", width=720, height=1280, frames=226, budget=1800,
+                               start=0, fps=30, engine="modnet", inset=False, source="s", output="v", mask="m")
+        # 3 warm-up frames, then alternating 10-frame bursts. No codecs,
+        # inference, real clock or full-size arrays in this test.
+        times = [0]
+        for seconds in [4] * 3 + ([4] * 10 + [24] * 10) * 2:
+            times.append(times[-1] + seconds)
+        for owner, expected, message in [([17] * 44, 43, "43/226"), ([17] * 6 + [1], 5, "родительский")]:
+            with self.subTest(expected=expected), patch.object(matte, "Portrait") as model, \
+                    patch.object(matte, "np"), patch.object(matte, "cv2"), patch.object(matte, "time") as clock, \
+                    patch.object(matte.os, "getppid", side_effect=owner), patch.object(matte.sp, "Popen") as popen:
+                dec, enc = MagicMock(), MagicMock()
+                popen.side_effect = [dec, enc]
+                dec.stdout.read.return_value.__len__.return_value = args.width * args.height * 3
+                dec.poll.return_value = enc.poll.return_value = None
+                clock.monotonic.side_effect = times
+                model.return_value.frame.return_value = (None, SimpleNamespace(mean=lambda: 120))
+                with self.assertRaisesRegex(SystemExit, message):
+                    matte.run(args)
+                self.assertEqual(enc.stdin.write.call_count, expected)
+                for codec in (dec, enc):
+                    codec.kill.assert_called_once()
+                    codec.wait.assert_called_once()
 
 
 class MatteSupport(unittest.TestCase):

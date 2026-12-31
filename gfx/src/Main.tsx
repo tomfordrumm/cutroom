@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
-import { AbsoluteFill, Audio, continueRender, delayRender, OffthreadVideo, Sequence, useCurrentFrame } from "remotion"
+import { AbsoluteFill, Audio, continueRender, delayRender, Sequence, useCurrentFrame } from "remotion"
+import { BaseVideo } from "./components/BaseVideo"
 import { AudioTracks } from "./components/AudioTracks"
 import { workflowTrails, type Trail } from "./components/workflowMotion"
 import { ClickCue, WordShift, FocusSlot, DualGauge, OrbitCards, MatteDepth, type DepthProps } from "./library"
@@ -164,14 +165,14 @@ export function Main(p: MainProps) {
               ? <PiecesVideo video={p.video} framing={framing} />
               : p.videoUrl && (
                 <AbsoluteFill style={{ transform: `scale(${shot.scale})`, transformOrigin: `${shot.originX * 100}% ${shot.originY * 100}%` }}>
-                  <OffthreadVideo src={p.videoUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  <BaseVideo src={p.videoUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                 </AbsoluteFill>
               )}
           </AbsoluteFill>
         )}
         {shown.map((overlay) => (
           <Sequence key={overlay.id} from={overlay.from} durationInFrames={Math.max(1, overlay.to - overlay.from)} layout="none">
-            <OverlayContext.Provider value={{ id: overlay.id, from: overlay.from, to: overlay.to }}>
+            <OverlayContext.Provider value={{ id: overlay.id, from: overlay.from, to: overlay.to, programFrames: p.durationInFrames }}>
               <AbsoluteFill>
                 <OverlayView overlay={overlay} trail={trails.get(overlay.id)} theme={theme} u={u} width={p.width} height={p.height} />
               </AbsoluteFill>

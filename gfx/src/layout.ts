@@ -33,7 +33,7 @@ export type Layout = {
 
 export const LayoutContext = createContext<Layout | null>(null)
 /** The overlay being drawn: its first and last program frame. */
-export const OverlayContext = createContext<{ id: string; from: number; to: number } | null>(null)
+export const OverlayContext = createContext<{ id: string; from: number; to: number; programFrames?: number } | null>(null)
 
 const NO_ZOOM: Zoom = { scale: 1, originX: 0.5, originY: 0.5 }
 

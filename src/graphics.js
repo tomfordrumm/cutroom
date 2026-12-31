@@ -4,6 +4,7 @@
 //   graphics.json        theme, captions, overlays, audio — written by the agent
 //   custom/<Name>.tsx    optional components written by the agent
 //   graphics.placed.json overlays on program time (for the UI timeline)
+import { fullwidthWarnings } from "./fullwidth-text.js";
 import { reviewPictureChoices } from "./illustration-choice.js";
 import { workflowProblems, workflowStyleError } from "./workflow.js";
 import { actionFrames } from "./action-frames.js";
@@ -580,6 +581,7 @@ export async function prepareGraphics(dir, duration) {
   const faces = facesOnProgram(await readJson(path.join(dir, "faces.json")).catch(() => null), timeline.segments);
   const framing = punchFraming(joins, timeline.segments, faces);
   const warnings = [...placing, ...pictureIssues.map(x => x.id + ": " + x.message), ...joining, ...cutWarnings(joins, pack?.cuts ?? null), ...hidden, ...punchWarnings(joins, framing)];
+  warnings.push(...await fullwidthWarnings(dir, overlays, custom));
   planPushes(overlays, timeline.segments, fps, warnings);
   let unavailable;
   const samples = await readEyes(dir, timeline, fps).catch((error) => {
