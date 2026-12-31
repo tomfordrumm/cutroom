@@ -54,3 +54,12 @@ test("the typing and blinking helpers work together through moves", async () => 
   assert.equal(moves.caretOn(30, false, 30), true);
   assert.equal(moves.typeOn("поиск", 30, 0, 20), "поиск");
 });
+
+test("the documented morph-to-style sequence works via moves and direct imports", async () => {
+  const { moves, rectStyle } = await import("../gfx/src/moves.ts");
+  const rect = moves.morph(10, { x: 0, y: 0, w: 40, h: 40 }, { x: 12, y: 16, w: 280, h: 100, r: 8 }, 0, 10);
+  assert.equal(moves.rectStyle, rectStyle);
+  assert.deepEqual(moves.rectStyle(rect), {
+    position: "absolute", left: 12, top: 16, width: 280, height: 100, borderRadius: 8,
+  });
+});

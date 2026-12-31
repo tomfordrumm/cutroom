@@ -261,4 +261,4 @@ export function drift(frame: number, { amplitude = 4, period = 90, u = 1 } = {})
 export const stagger = (count: number, span: number, { min = 3, max = 18 } = {}) => Math.max(min, Math.min(max, Math.floor(span / Math.max(1, count))))
 
 /** Every move by name, for the sheet and for `moves.<name>` in components. */
-export const moves = { rise, popIn, maskRise, wordRise, slideIn, exit, typeOn, caretOn, countUp, sweep, press, shake, squash, along, cursorPath, morph, zoomThrough, iris, gather, camera, drift, stagger }
+export const moves = { rise, popIn, maskRise, wordRise, slideIn, exit, typeOn, caretOn, countUp, sweep, press, shake, squash, along, cursorPath, morph, rectStyle, zoomThrough, iris, gather, camera, drift, stagger }
